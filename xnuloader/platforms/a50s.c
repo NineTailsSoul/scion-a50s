@@ -16,8 +16,8 @@ static const struct platform platform_a50s = {
 	/* ALIVE pinctrl_0 (0x11850000), GPA1 (+0x40) DAT (+0x04), pin 6 = Volume Down */
 	.vol_down_reg = 0x11850000 + 0x040 + 0x04, .vol_down_bit = 6,
 	/* Samsung debug_snapshot log_pstore (0xF9D10000, 2 MiB): first 1 MiB dmesg dump, second 1 MiB pmsg log */
-	.ram_dump = 0xF9D10000, .ram_dump_size = 0x100000,
-	.ram_log  = 0xF9E10000, .ram_log_size  = 0x100000,
+	.ram_dump = 0xF9D10000, .ram_dump_size = 0x80000,
+	.ram_log  = 0xF9E90000, .ram_log_size  = 0x80000,
 	/* Keep loader watching on core 0 while XNU starts on bootcpu=2 so hangs flush to pstore */
 	.log_other_cpu = 1,
 	/* PMU syscon (0x11860000), SWRESET (+0x400) */
