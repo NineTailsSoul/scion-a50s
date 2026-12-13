@@ -19,7 +19,7 @@ static const struct platform platform_a50s = {
 	.ram_dump = 0xF9D10000, .ram_dump_size = 0x80000,
 	.ram_log  = 0xF9E90000, .ram_log_size  = 0x80000,
 	/* Keep loader watching on core 0 while XNU starts on bootcpu=2 so hangs flush to pstore */
-	.log_other_cpu = 1,
+	.log_other_cpu = 0,
 	/* PMU syscon (0x11860000), SWRESET (+0x400) */
 	.recovery_pmu = 0x11860000,
 	.pmu_swreset = 0x400,

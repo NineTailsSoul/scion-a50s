@@ -164,7 +164,7 @@ jobs:
           FD=$(find Mu-Silicium/Build -name SILICIUM_UEFI.fd | head -1)
           test -f "$K" && test -f "$FD" && test -f xnuloader/loader.efi && test -f userland/hello
 
-          CMDLINE="loader_return_after=${{ inputs.boot_secs || '90' }} -v cpus=1 bootcpu=2 ${{ inputs.extra_cmdline }}"
+          CMDLINE="loader_return_after=${{ inputs.boot_secs || '90' }} -v cpus=1 bootcpu=0 ${{ inputs.extra_cmdline }}"
           echo "Boot cmdline: $CMDLINE"
 
           python3 xnuloader/mkpayload.py -o payload.bin \
