@@ -4,10 +4,10 @@ STATIC
 EFI_GPIO_BANK
 mGpioBanks[] = {
   // ALIVE (pinctrl_0 @ 0x11850000)
-  { .CtrlNum = 0, .Id = BANK_ID_A, .Number = 0, .Offset = 0x00 },
-  { .CtrlNum = 0, .Id = BANK_ID_A, .Number = 1, .Offset = 0x20 },
-  { .CtrlNum = 0, .Id = BANK_ID_A, .Number = 2, .Offset = 0x40 },
-  { .CtrlNum = 0, .Id = BANK_ID_Q, .Number = 0, .Offset = 0x60 },
+  { .CtrlNum = 0, .Id = BANK_ID_A, .Number = 0, .Offset = 0x20 },
+  { .CtrlNum = 0, .Id = BANK_ID_A, .Number = 1, .Offset = 0x40 },
+  { .CtrlNum = 0, .Id = BANK_ID_A, .Number = 2, .Offset = 0x60 },
+  { .CtrlNum = 0, .Id = BANK_ID_Q, .Number = 0, .Offset = 0x80 },
 
   // FSYS (pinctrl_3 @ 0x13490000)
   { .CtrlNum = 1, .Id = BANK_ID_F, .Number = 0, .Offset = 0x00 },
