@@ -1,0 +1,52 @@
+name: Build Phase 1 UEFI (a50s / Exynos 9611)
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build-uefi:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout scion-a50s
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential uuid-dev iasl git nasm python3-venv python3-pip \
+            clang lld llvm gcc-aarch64-linux-gnu g++-aarch64-linux-gnu \
+            mono-devel dos2unix
+
+      - name: Clone Mu-Silicium at pinned Scion commit
+        run: |
+          git clone https://github.com/Project-Silicium/Mu-Silicium.git Mu-Silicium
+          cd Mu-Silicium
+          git checkout e51cd877e31c
+          git submodule update --init --depth 1
+
+      - name: Apply a50s / S5E9611 platform overlay
+        run: bash uefi/apply.sh Mu-Silicium
+
+      - name: Set up Python venv & build UEFI for a50s
+        run: |
+          cd Mu-Silicium
+          python3 -m venv .venv
+          source .venv/bin/activate
+          pip install --upgrade pip
+          pip install -r pip-requirements.txt
+          python3 build_uefi.py -d a50s -r RELEASE
+
+      - name: Collect build artifacts
+        run: |
+          mkdir -p out
+          find Mu-Silicium -maxdepth 5 \( -name "*.img" -o -name "SILICIUM_UEFI.fd" -o -name "BootShim.bin" \) -exec cp -v {} out/ \;
+          ls -lh out/
+
+      - name: Upload Phase 1 UEFI boot image artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: a50s-phase1-uefi
+          path: out/
