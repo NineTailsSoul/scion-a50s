@@ -1,0 +1,5 @@
+# HakiOS defconfig for Samsung Galaxy A50s (SM-A507FN, Exynos 9611)
+# Phase 2 minimal first boot: common kernel + Exynos 9611 + A50s (no phone drivers yet).
+#include common_defconfig
+#include exynos9611.config
+#include a50s.config

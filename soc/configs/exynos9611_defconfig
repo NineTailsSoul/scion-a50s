@@ -1,0 +1,3 @@
+# Compile target for Samsung Exynos 9611 (S5E9611)
+#include qemu_defconfig
+#include exynos9611.config
