@@ -91,12 +91,6 @@ jobs:
                                   '&platform_starlte,\n\t&platform_a50s,', 1)
           lc.write_text(ltxt)
 
-      # Replace ARMv8.1/8.2 PAN & UAO instructions with nop for ARMv8.0-A cores
-      for rel in ("xnuloader/loader.c", "xnuloader/smp.c"):
-          p = Path("scion-kernel") / rel
-          s = p.read_text()
-          s = s.replace(".inst 0xd500409f", "nop").replace(".inst 0xd500407f", "nop")
-          p.write_text(s)
 
           # 3. Register a50s packing rules in mkxnuimg.py
           mk = Path("scion-kernel/mkxnuimg.py")
@@ -112,6 +106,9 @@ jobs:
           if [ -f scion-kernel/tools/soc-runtime.py ]; then
             (cd scion-kernel && python3 tools/soc-runtime.py)
           fi
+
+      - name: Patch xnuloader for ARMv8.0-A (nop out PAN/UAO)
+        run: python3 scion-a50s/patches/armv80-compat.py scion-kernel
 
       - name: Cache theos toolchain and iPhoneOS16.5.sdk
         id: theos-cache
