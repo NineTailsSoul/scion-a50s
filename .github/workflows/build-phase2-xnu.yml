@@ -39,7 +39,8 @@ jobs:
 
       - name: Clone scion-kernel, Mu-Silicium, and hakios-uefi (upstream-mac)
         run: |
-          git clone --depth 1 https://github.com/Scion-Project/scion-kernel.git scion-kernel
+          git clone --filter=blob:none https://github.com/Scion-Project/scion-kernel.git scion-kernel
+          git -C scion-kernel checkout abdab26e
           git clone https://github.com/Project-Silicium/Mu-Silicium.git scion-kernel/Mu-Silicium
           git -C scion-kernel/Mu-Silicium checkout e51cd877e31c
           git -C scion-kernel/Mu-Silicium submodule update --init --depth 1
