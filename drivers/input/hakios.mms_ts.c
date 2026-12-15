@@ -13,9 +13,9 @@
 #include <sys/systm.h>
 
 /* Verified physical bases (Exynos 9611 / SM-A507FN) */
-#define CMU_PERI_BASE       0x13800000ULL
-#define CMU_PERI_SIZE       0x4000
-#define CMU_GOUT_I2C4_PCLK  0x2058
+#define CMU_PERI_BASE       0x10030000ULL
+#define CMU_PERI_SIZE       0x8000
+#define CMU_GOUT_I2C4_PCLK  0x2060
 #define CMU_QCH_I2C4        0x3028
 
 #define PINCTRL_4_BASE      0x139B0000ULL
