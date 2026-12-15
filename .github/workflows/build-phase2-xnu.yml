@@ -65,8 +65,9 @@ jobs:
         run: |
           mkdir -p scion-kernel/socs/exynos9611 scion-kernel/devices/a50s
           cp -a scion-a50s/soc/. scion-kernel/socs/exynos9611/
-          cp -a scion-a50s/configs scion-a50s/device.conf scion-kernel/devices/a50s/
+          cp -a scion-a50s/configs scion-a50s/drivers scion-a50s/device.conf scion-kernel/devices/a50s/
           cp -v scion-a50s/xnuloader/platforms/a50s.c scion-kernel/xnuloader/platforms/a50s.c
+          python3 scion-a50s/patches/mms-ts-hook.py scion-kernel
 
           python3 - <<'PY'
           from pathlib import Path

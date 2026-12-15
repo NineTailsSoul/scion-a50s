@@ -1,0 +1,4 @@
+driver MMS_TS
+	file bsd/dev/hakios.mms_ts.c
+	default n
+	help Melfas mms_ts I2C probe for Samsung Galaxy A50s
