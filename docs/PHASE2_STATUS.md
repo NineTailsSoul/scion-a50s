@@ -21,4 +21,7 @@
 - Only RAM banks 0 and 1 mapped (full 6 GB not verified)
 - GIC interrupt routing not verified
 - Touchscreen (mms_ts, I2C bus 4, addr 0x48)
-- pid 1 should stay alive (hello currently exits)
+
+## Build #6 (2026-12-15)
+- Boot args add hello_wait=boot_secs+30, so userland/src/hello.c keeps pid 1 alive (no source patch).
+- Result: no panic, loader_return_after expired, orderly loader_return(), phone restarted by itself.
