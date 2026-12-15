@@ -7,6 +7,10 @@ on:
         description: "Auto-return timeout in seconds (loader_return_after)"
         required: false
         default: "90"
+      cpus:
+        description: "Number of CPUs for XNU (cpus=N)"
+        required: false
+        default: "1"
       extra_cmdline:
         description: "Optional extra kernel boot-args"
         required: false
@@ -109,8 +113,10 @@ jobs:
             (cd scion-kernel && python3 tools/soc-runtime.py)
           fi
 
-      - name: Patch xnuloader for ARMv8.0-A (nop out PAN/UAO)
-        run: python3 scion-a50s/patches/armv80-compat.py scion-kernel
+      - name: Patch xnuloader for ARMv8.0-A (nop out PAN/UAO) and PSCI 0.1 affinity
+        run: |
+          python3 scion-a50s/patches/armv80-compat.py scion-kernel
+          python3 scion-a50s/patches/psci-affinity-fix.py scion-kernel
 
       - name: Cache theos toolchain and iPhoneOS16.5.sdk
         id: theos-cache
@@ -171,7 +177,8 @@ jobs:
           test -f "$K" && test -f "$FD" && test -f xnuloader/loader.efi && test -f userland/hello
 
           BOOT_SECS="${{ inputs.boot_secs || '90' }}"
-          CMDLINE="loader_return_after=$BOOT_SECS hello_wait=$((BOOT_SECS + 30)) -v cpus=1 bootcpu=0 ${{ inputs.extra_cmdline }}"
+          CPUS="${{ inputs.cpus || '1' }}"
+          CMDLINE="loader_return_after=$BOOT_SECS hello_wait=$((BOOT_SECS + 30)) -v cpus=$CPUS bootcpu=0 ${{ inputs.extra_cmdline }}"
           echo "Boot cmdline: $CMDLINE"
 
           python3 xnuloader/mkpayload.py -o payload.bin \
