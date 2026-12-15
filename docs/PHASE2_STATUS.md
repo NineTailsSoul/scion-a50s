@@ -17,11 +17,16 @@
   Checked: 3 + 3 hits in the old loader.efi, 0 in the new one.
 
 ## Not done yet
+- Touchscreen: Step 1 done (`mms_ts` ID read); Step 2 pending (live touch coordinates -> log and `/dev/hakios-touch`)
 - SMP (Run 3, bootcpu=2, stalled; only core 0 works)
 - Only RAM banks 0 and 1 mapped (full 6 GB not verified)
 - GIC interrupt routing not verified
-- Touchscreen (mms_ts, I2C bus 4, addr 0x48)
 
 ## Build #6 (2026-12-15)
 - Boot args add hello_wait=boot_secs+30, so userland/src/hello.c keeps pid 1 alive (no source patch).
 - Result: no panic, loader_return_after expired, orderly loader_return(), phone restarted by itself.
+
+## Build #7 and #8 — Touchscreen Step 1 (2026-12-15)
+- Added `drivers/input/hakios.mms_ts.c` (`s3c2440-i2c` polled driver on `i2c_4` `0x13870000`, `mms_ts` addr `0x48`), `drivers/input/conf`, and `patches/mms-ts-hook.py`.
+- Run 7 panicked on `0x13802058` (`ESR = 0x96000210` Synchronous External Abort); verified real `CMU_PERI` base is `0x10030000` (size `0x8000`) and `I2C_4` gate is `+0x2060` (`QCH` `+0x3028`).
+- Run 8 succeeded with no panic: enabled `CMU_PERI` clock, `tsp_ldo_en` (`gpg3-1`), and `gpp1` I2C pins (`0x22`), and read `prod="2019-A50"` and `fw_ver=ee ee 01 03 30 13 02 ff` over I2C.

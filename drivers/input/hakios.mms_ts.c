@@ -1,6 +1,7 @@
 /*
- * HakiOS Melfas mms_ts (MSS100 / MIP4) I2C probe for Samsung Galaxy A50s.
- * Step 1: read-only identification probe (product name and firmware version).
+ * HakiOS Melfas mms_ts (MSS100 / MIP4) I2C driver for Samsung Galaxy A50s.
+ * Step 1: identification probe (product name and firmware version).
+ * Step 2: polled touch event reader via gpa0-0 (active-low INT) -> /dev/hakios-touch.
  */
 
 #include <kern/clock.h>
@@ -8,6 +9,7 @@
 #include <libkern/libkern.h>
 #include <mach/mach_types.h>
 #include <pexpert/pexpert.h>
+#include <sys/hakios.input.h>
 #include <sys/hakios.log.h>
 #include <sys/hakios.xnu.h>
 #include <sys/systm.h>
@@ -60,6 +62,20 @@
 #define MMS_REG_PROD_LO     0x00u
 #define MMS_REG_FW_HI       0x01u
 #define MMS_REG_FW_LO       0x20u
+#define MMS_REG_EVT_INFO_HI 0x02u
+#define MMS_REG_EVT_INFO_LO 0x10u
+#define MMS_REG_EVT_DATA_HI 0x02u
+#define MMS_REG_EVT_DATA_LO 0x11u
+
+#define MMS_EVT_SIZE        12u
+#define MMS_MAX_FINGERS     10u
+#define MMS_MAX_EVT_BYTES   (MMS_MAX_FINGERS * MMS_EVT_SIZE)
+#define MMS_MAX_X           0xFFFu
+#define MMS_MAX_Y           0xFFFu
+#define MMS_PANEL_W         1080u
+#define MMS_PANEL_H         2340u
+#define MMS_POLL_MS         8u
+#define MMS_STATS_TICKS     (30000u / MMS_POLL_MS)
 
 static inline uint32_t
 mmio_r32(vm_offset_t base, uint32_t off)
@@ -229,6 +245,143 @@ mms_read_reg(vm_offset_t i2c, uint8_t reg_hi, uint8_t reg_lo,
 	return err;
 }
 
+struct mms_touch_state {
+	bool down[MMS_MAX_FINGERS];
+	uint32_t last_nx[MMS_MAX_FINGERS];
+	uint32_t last_ny[MMS_MAX_FINGERS];
+	uint32_t downs;
+	uint32_t events;
+	uint32_t xfer_ok;
+	uint32_t xfer_err;
+	uint32_t edge_logs;
+	uint32_t move_logs;
+	uint32_t alert_logs;
+	uint32_t other_logs;
+};
+
+static inline bool
+mms_irq_low(vm_offset_t pin0)
+{
+	return (mmio_r32(pin0, GPA0_OFF + GPIO_DAT) & 0x01u) == 0u;
+}
+
+static void
+mms_release_all(struct mms_touch_state *st)
+{
+	for (uint32_t id = 0; id < MMS_MAX_FINGERS; id++) {
+		if (st->down[id]) {
+			st->down[id] = false;
+			hakios_touch_post(HAKIOS_TOUCH_UP, id, st->last_nx[id], st->last_ny[id]);
+		}
+	}
+}
+
+static void
+mms_handle_events(struct mms_touch_state *st, const uint8_t *buf, uint32_t size)
+{
+	for (uint32_t off = 0; off + MMS_EVT_SIZE <= size; off += MMS_EVT_SIZE) {
+		const uint8_t *e = &buf[off];
+		uint32_t ev_type = (e[0] >> 4) & 0x0Fu;
+
+		if (ev_type != 1u) {
+			if (st->other_logs < 5u) {
+				st->other_logs++;
+				say("mms_ts: non-touch ev type=%u b0=0x%02x b1=0x%02x size=%u",
+				    ev_type, e[0], e[1], size);
+			}
+			continue;
+		}
+
+		uint32_t fid = e[0] & 0x0Fu;
+		if (fid == 0u || fid > MMS_MAX_FINGERS) {
+			continue;
+		}
+		uint32_t id = fid - 1u;
+		bool touching = (e[1] & 0x01u) != 0u;
+		uint32_t raw_x = ((uint32_t)(e[2] & 0x0Fu) << 8) | e[3];
+		uint32_t raw_y = ((uint32_t)(e[2] >> 4) << 8) | e[4];
+		uint32_t nx = (raw_x >= MMS_MAX_X) ? 65535u : (raw_x * 65535u) / MMS_MAX_X;
+		uint32_t ny = (raw_y >= MMS_MAX_Y) ? 65535u : (raw_y * 65535u) / MMS_MAX_Y;
+		uint32_t px = (raw_x >= MMS_MAX_X) ? (MMS_PANEL_W - 1u) : (raw_x * MMS_PANEL_W) / MMS_MAX_X;
+		uint32_t py = (raw_y >= MMS_MAX_Y) ? (MMS_PANEL_H - 1u) : (raw_y * MMS_PANEL_H) / MMS_MAX_Y;
+
+		st->events++;
+		if (touching) {
+			bool was_down = st->down[id];
+			uint32_t kind = was_down ? HAKIOS_TOUCH_MOVE : HAKIOS_TOUCH_DOWN;
+			st->down[id] = true;
+			st->last_nx[id] = nx;
+			st->last_ny[id] = ny;
+			if (!was_down) {
+				st->downs++;
+				if (st->edge_logs < 120u) {
+					st->edge_logs++;
+					say("mms_ts: finger %u down raw=(%u,%u) px=(%u,%u) norm=(%u,%u)",
+					    id, raw_x, raw_y, px, py, nx, ny);
+				}
+			} else if ((st->events % 10u) == 0u && st->move_logs < 40u) {
+				st->move_logs++;
+				say("mms_ts: finger %u move raw=(%u,%u) px=(%u,%u) norm=(%u,%u)",
+				    id, raw_x, raw_y, px, py, nx, ny);
+			}
+			hakios_touch_post(kind, id, nx, ny);
+		} else if (st->down[id]) {
+			st->down[id] = false;
+			st->last_nx[id] = nx;
+			st->last_ny[id] = ny;
+			if (st->edge_logs < 120u) {
+				st->edge_logs++;
+				say("mms_ts: finger %u up   raw=(%u,%u) px=(%u,%u) norm=(%u,%u)",
+				    id, raw_x, raw_y, px, py, nx, ny);
+			}
+			hakios_touch_post(HAKIOS_TOUCH_UP, id, nx, ny);
+		}
+	}
+}
+
+static bool
+mms_poll_once(vm_offset_t i2c, struct mms_touch_state *st)
+{
+	uint8_t pkt_info = 0;
+	uint8_t ev[MMS_MAX_EVT_BYTES];
+
+	if (mms_read_reg(i2c, MMS_REG_EVT_INFO_HI, MMS_REG_EVT_INFO_LO,
+	    &pkt_info, 1u) != 0) {
+		st->xfer_err++;
+		return false;
+	}
+	st->xfer_ok++;
+
+	uint32_t size = pkt_info & 0x7Fu;
+	if (size == 0u || size > MMS_MAX_EVT_BYTES) {
+		if (size > MMS_MAX_EVT_BYTES && st->other_logs < 5u) {
+			st->other_logs++;
+			say("mms_ts: bad event size=%u (info=0x%02x)", size, pkt_info);
+		}
+		return false;
+	}
+
+	memset(ev, 0, size);
+	if (mms_read_reg(i2c, MMS_REG_EVT_DATA_HI, MMS_REG_EVT_DATA_LO,
+	    ev, size) != 0) {
+		st->xfer_err++;
+		return false;
+	}
+	st->xfer_ok++;
+
+	if ((pkt_info & 0x80u) != 0u) {
+		if (st->alert_logs < 8u) {
+			st->alert_logs++;
+			say("mms_ts: alert info=0x%02x size=%u b0=0x%02x",
+			    pkt_info, size, ev[0]);
+		}
+		return true;
+	}
+
+	mms_handle_events(st, ev, size);
+	return true;
+}
+
 static void
 mms_ts_probe_thread(void *arg, wait_result_t wait_result)
 {
@@ -300,6 +453,7 @@ mms_ts_probe_thread(void *arg, wait_result_t wait_result)
 	    mmio_r32(pin4, GPP1_OFF + GPIO_CON));
 
 	uint8_t prod[16];
+	bool prod_ok = false;
 	memset(prod, 0, sizeof(prod));
 	if (mms_read_reg(i2c, MMS_REG_PROD_HI, MMS_REG_PROD_LO, prod, sizeof(prod)) == 0) {
 		char ascii[17];
@@ -311,6 +465,7 @@ mms_ts_probe_thread(void *arg, wait_result_t wait_result)
 		    ascii,
 		    prod[0], prod[1], prod[2], prod[3], prod[4], prod[5], prod[6], prod[7],
 		    prod[8], prod[9], prod[10], prod[11], prod[12], prod[13], prod[14], prod[15]);
+		prod_ok = true;
 	}
 
 	uint8_t fw[8];
@@ -318,6 +473,47 @@ mms_ts_probe_thread(void *arg, wait_result_t wait_result)
 	if (mms_read_reg(i2c, MMS_REG_FW_HI, MMS_REG_FW_LO, fw, sizeof(fw)) == 0) {
 		say("mms_ts: fw_ver=%02x %02x %02x %02x %02x %02x %02x %02x",
 		    fw[0], fw[1], fw[2], fw[3], fw[4], fw[5], fw[6], fw[7]);
+	}
+
+	if (!prod_ok) {
+		say("mms_ts: probe failed, not polling");
+		thread_terminate(current_thread());
+		return;
+	}
+
+	/* Configure gpa0-0 (INT, active-low) as input with no pull */
+	uint32_t gpa0_pud = mmio_r32(pin0, GPA0_OFF + GPIO_PUD);
+	mmio_w32(pin0, GPA0_OFF + GPIO_PUD, gpa0_pud & ~0x0Fu);
+	uint32_t gpa0_con = mmio_r32(pin0, GPA0_OFF + GPIO_CON);
+	mmio_w32(pin0, GPA0_OFF + GPIO_CON, gpa0_con & ~0x0Fu);
+
+	say("mms_ts: irq gpa0-0=%s, polling every %ums (max_x=%u max_y=%u)",
+	    mms_irq_low(pin0) ? "low" : "high", MMS_POLL_MS, MMS_MAX_X, MMS_MAX_Y);
+
+	struct mms_touch_state st;
+	memset(&st, 0, sizeof(st));
+
+	for (uint32_t tick = 0; ; tick++) {
+		for (int round = 0; round < 4 && mms_irq_low(pin0); round++) {
+			if (!mms_poll_once(i2c, &st)) {
+				break;
+			}
+		}
+
+		if (tick > 0 && (tick % MMS_STATS_TICKS) == 0u) {
+			say("mms_ts: stats downs=%u events=%u xfer_ok=%u xfer_err=%u irq=%s",
+			    st.downs, st.events, st.xfer_ok, st.xfer_err,
+			    mms_irq_low(pin0) ? "low" : "high");
+		}
+
+		uint32_t total = st.xfer_ok + st.xfer_err;
+		if (st.xfer_err >= 1000u && st.xfer_err * 2u > total) {
+			say("mms_ts: too many i2c errors (%u/%u), stopping", st.xfer_err, total);
+			mms_release_all(&st);
+			break;
+		}
+
+		mms_msleep(MMS_POLL_MS);
 	}
 
 	thread_terminate(current_thread());
