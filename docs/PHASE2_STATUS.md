@@ -17,8 +17,8 @@
   Checked: 3 + 3 hits in the old loader.efi, 0 in the new one.
 
 ## Not done yet
-- SMP (Item 2 Step 1 done in Run 10: fixed PSCI 0.1 32-bit `AFFINITY_INFO` sign-extension in `xnuloader/loader.c` via `patches/psci-affinity-fix.py`; `cpus=2` brought up `cpu 1` (`MPIDR 0x2`) in 1082 us cleanly. Step 2 `cpus=7` queued for next build)
-- More RAM (Item 3 in progress: mapping full 6 GB RAM via `MemoryMapLib.c` + `a50s_extra_ram` while keeping BL/TZ holes & EL2/reserved areas safe)
+- SMP (Item 2 Step 1 done in Run 10: fixed PSCI 0.1 32-bit `AFFINITY_INFO` sign-extension in `xnuloader/loader.c` via `patches/psci-affinity-fix.py`; `cpus=2` brought up `cpu 1` (`MPIDR 0x2`) in 1082 us cleanly. Step 2: testing `cpus=7` alone on Run 10 RAM map after Run 11 `cpus=7` + 6 GB RAM bootlooped)
+- Only RAM banks 0 and 1 mapped (Item 3 paused while testing `cpus=7` alone)
 - GIC interrupt routing not verified
 - Real root disk and `launchd` (UFS)
 
