@@ -1,4 +1,17 @@
 /*
+ * Already-verified clean RAM ranges beside the high window:
+ * Bank 0 (loader at 0xA1000000 auto-skipped), Bank 1 split around moved payload (0xD0000000..0xD3FFFFFF),
+ * and the top 30 MB of Bank 4 below EL2 earlymem (0x097DE00000).
+ */
+static const uint64_t a50s_extra_ram[][2] = {
+	{ 0x98000000ULL,   0xB8000000ULL },
+	{ 0xCB000000ULL,   0xD0000000ULL },
+	{ 0xD4000000ULL,   0xE0000000ULL },
+	{ 0x0880000000ULL, 0x097DE00000ULL },
+	{ 0, 0 },
+};
+
+/*
  * Samsung Galaxy A50s (SM-A507FN), Exynos 9611 (S5E9611), under Mu-Silicium a50s UEFI.
  * Every address below is verified from the live SM-A507FN FDT and /proc/iomem (HARDWARE_MAP.md).
  */
@@ -35,5 +48,5 @@ static const struct platform platform_a50s = {
 		{ 0xE9400000,    0x16C00000, "ABOX/CP/pstore/GNSS/CHUB" },
 		{ 0x097DE00000ULL, 0x02200000, "EL2 earlymem" },
 	},
-	.extra_ram = NULL,
+	.extra_ram = a50s_extra_ram,
 };
