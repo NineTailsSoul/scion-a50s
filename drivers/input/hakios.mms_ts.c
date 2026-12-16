@@ -422,7 +422,6 @@ a50s_gic_spi_test(void)
 
 	if (GIC_TEST_INTID >= max_intid) {
 		say("gic_test: intid %u out of range (max %u)", GIC_TEST_INTID, max_intid);
-		ml_io_unmap(gicd, GICD_SIZE);
 		return;
 	}
 
@@ -430,7 +429,6 @@ a50s_gic_spi_test(void)
 	kern_return_t kr = gic_v3_spi_attach(GIC_TEST_INTID, true, gic_test_handler, &hits);
 	if (kr != KERN_SUCCESS) {
 		say("gic_test: gic_v3_spi_attach(%u) failed (%d)", GIC_TEST_INTID, kr);
-		ml_io_unmap(gicd, GICD_SIZE);
 		return;
 	}
 
@@ -448,7 +446,6 @@ a50s_gic_spi_test(void)
 	    ctlr, typer, iidr, cpus, max_intid, GIC_TEST_INTID, target, got, (unsigned long long)gic_cnt);
 
 	gic_v3_spi_detach(GIC_TEST_INTID);
-	ml_io_unmap(gicd, GICD_SIZE);
 }
 
 static void

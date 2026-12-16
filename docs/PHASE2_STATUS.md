@@ -17,7 +17,7 @@
   Checked: 3 + 3 hits in the old loader.efi, 0 in the new one.
 
 ## Not done yet
-- GIC interrupt routing (Item 4 Step 1 in progress: software SPI delivery test on unused INTID 56 via `gic_v3_spi_attach` + `GICD_ISPENDR`)
+- GIC interrupt routing (Item 4 Step 1: Run 17 proved GIC-400 SPI `INTID 56` fired `hits=1 gic_count=1`, then panicked on unaligned `ml_io_unmap(gicd, 0x1000)` at `pmap.c:625`; removed `ml_io_unmap` to re-verify cleanly with `cpus=7`)
 - Real root disk and `launchd` (UFS)
 
 ## Build #13–#15 — More RAM (2026-12-16)
