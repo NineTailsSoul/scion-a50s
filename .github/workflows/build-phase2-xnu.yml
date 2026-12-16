@@ -113,10 +113,11 @@ jobs:
             (cd scion-kernel && python3 tools/soc-runtime.py)
           fi
 
-      - name: Patch xnuloader for ARMv8.0-A (nop out PAN/UAO) and PSCI 0.1 affinity
+      - name: Patch xnuloader for ARMv8.0-A (nop out PAN/UAO), PSCI 0.1 affinity, and <4 GB boot window
         run: |
           python3 scion-a50s/patches/armv80-compat.py scion-kernel
           python3 scion-a50s/patches/psci-affinity-fix.py scion-kernel
+          python3 scion-a50s/patches/low-window-32bit.py scion-kernel
 
       - name: Cache theos toolchain and iPhoneOS16.5.sdk
         id: theos-cache
