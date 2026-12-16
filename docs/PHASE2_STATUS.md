@@ -17,7 +17,7 @@
   Checked: 3 + 3 hits in the old loader.efi, 0 in the new one.
 
 ## Not done yet
-- More RAM (Item 3 Step 1 in progress: adding Bank 3 `0x0880000000` 2048 MB alone with `extra_ram=NULL`)
+- More RAM (Item 3 Step 1 done in Run 13: Bank 3 `0x0880000000` 2048 MB worked cleanly; Step 2 in progress: adding Bank 4 up to `0x097DE00000` -> ~4032 MB while keeping `el2_earlymem` reserved)
 - GIC interrupt routing not verified
 - Real root disk and `launchd` (UFS)
 
