@@ -17,7 +17,7 @@
   Checked: 3 + 3 hits in the old loader.efi, 0 in the new one.
 
 ## Not done yet
-- GIC interrupt routing (Item 4 Step 1: Run 17 proved GIC-400 SPI `INTID 56` fired `hits=1 gic_count=1`; added `patches/low-window-32bit.py` so XNU's boot window stays `< 4 GB` (`0xA2000000`, `352 MB`) for `PSCI_CPU_ON` while `4062 MB` high RAM + `416 MB` low RAM go via `extra_ram`, enabling `cpus=7` + `~4.8 GB` + `gic_test` together)
+- GIC interrupt routing (Item 4 Step 1 done in Run 19: `gic_test` SPI `56` fired on big core `target=0x10`, `hits=1`, alongside `cpus=7` and `4835 MB` RAM via `patches/low-window-32bit.py`; Step 2 in progress: real hardware `i2c_4` SPI `283` test)
 - Real root disk and `launchd` (UFS)
 
 ## Build #13–#15 — More RAM (2026-12-16)

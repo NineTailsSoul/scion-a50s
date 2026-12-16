@@ -28,6 +28,7 @@ extern uint64_t gic_v3_spi_count(uint32_t intid);
 #define GICD_ISPENDR(n)     (0x200u + 4u * (n))
 #define GICD_ITARGETSR(n)   (0x800u + (n))
 #define GIC_TEST_INTID      56u
+#define I2C4_INTID          283u    /* a50s_live.dts i2c_4 SPI 0xfb (251) + 32 = 283, Edge */
 
 /* Verified physical bases (Exynos 9611 / SM-A507FN) */
 #define CMU_PERI_BASE       0x10030000ULL
@@ -519,6 +520,9 @@ mms_ts_probe_thread(void *arg, wait_result_t wait_result)
 	    mmio_r32(cmu, CMU_QCH_I2C4),
 	    mmio_r32(pin4, GPP1_OFF + GPIO_CON));
 
+	uint32_t i2c4_hits = 0;
+	bool i2c4_attached = (gic_v3_spi_attach(I2C4_INTID, true, gic_test_handler, &i2c4_hits) == KERN_SUCCESS);
+
 	uint8_t prod[16];
 	bool prod_ok = false;
 	memset(prod, 0, sizeof(prod));
@@ -540,6 +544,16 @@ mms_ts_probe_thread(void *arg, wait_result_t wait_result)
 	if (mms_read_reg(i2c, MMS_REG_FW_HI, MMS_REG_FW_LO, fw, sizeof(fw)) == 0) {
 		say("mms_ts: fw_ver=%02x %02x %02x %02x %02x %02x %02x %02x",
 		    fw[0], fw[1], fw[2], fw[3], fw[4], fw[5], fw[6], fw[7]);
+	}
+
+	if (i2c4_attached) {
+		uint32_t hw_hits = __atomic_load_n(&i2c4_hits, __ATOMIC_ACQUIRE);
+		uint64_t gic_cnt = gic_v3_spi_count(I2C4_INTID);
+		say("gic_hw_test: i2c4 intid=%u hits=%u gic_count=%llu",
+		    I2C4_INTID, hw_hits, (unsigned long long)gic_cnt);
+		gic_v3_spi_detach(I2C4_INTID);
+	} else {
+		say("gic_hw_test: gic_v3_spi_attach(%u) failed", I2C4_INTID);
 	}
 
 	if (!prod_ok) {
