@@ -17,10 +17,14 @@
   Checked: 3 + 3 hits in the old loader.efi, 0 in the new one.
 
 ## Not done yet
-- SMP (Item 2 Step 1 done in Run 10: fixed PSCI 0.1 32-bit `AFFINITY_INFO` sign-extension in `xnuloader/loader.c` via `patches/psci-affinity-fix.py`; `cpus=2` brought up `cpu 1` (`MPIDR 0x2`) in 1082 us cleanly. Step 2: testing `cpus=7` alone on Run 10 RAM map after Run 11 `cpus=7` + 6 GB RAM bootlooped)
-- Only RAM banks 0 and 1 mapped (Item 3 paused while testing `cpus=7` alone)
+- More RAM (Item 3 Step 1 in progress: adding Bank 3 `0x0880000000` 2048 MB alone with `extra_ram=NULL`)
 - GIC interrupt routing not verified
 - Real root disk and `launchd` (UFS)
+
+## Build #10 and #12 — SMP (2026-12-16)
+- Added `patches/psci-affinity-fix.py` to treat 32-bit PSCI 0.1 `AFFINITY_INFO` `-1` (`0xFFFFFFFF`) as signed `PSCI_NOT_SUPPORTED` in `xnuloader/loader.c`, and added `cpus` workflow input.
+- Run 10 (`cpus=2`): `cpu 1` (`MPIDR 0x2`) joined via `PSCI_CPU_ON` in `1082 us`; `2 processors running`.
+- Run 12 (`cpus=7`): all 7 unparked cores (`0 2 3 100 101 102 103`, Cortex-A53 + Cortex-A73) started cleanly (`7 processors running`), GICv2 + timer PPI 27 enabled on every core, clean `loader_return_after=90` exit, zero panics. Item 2 is complete.
 
 ## Build #6 (2026-12-15)
 - Boot args add hello_wait=boot_secs+30, so userland/src/hello.c keeps pid 1 alive (no source patch).
