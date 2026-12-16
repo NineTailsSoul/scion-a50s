@@ -17,9 +17,13 @@
   Checked: 3 + 3 hits in the old loader.efi, 0 in the new one.
 
 ## Not done yet
-- More RAM (Item 3 Step 1 & 2 done: Run 13 verified Bank 3 2048 MB; Run 14 verified Bank 3+4 `0x0880000000..0x097BFFFFFF` = 4032 MB with `EL2 EarlyMem` kept out; Step 3 in progress: adding verified Bank 0/1/high-top `extra_ram` -> ~4.8 GB)
-- GIC interrupt routing not verified
+- GIC interrupt routing (Item 4 Step 1 in progress: software SPI delivery test on unused INTID 56 via `gic_v3_spi_attach` + `GICD_ISPENDR`)
 - Real root disk and `launchd` (UFS)
+
+## Build #13–#15 — More RAM (2026-12-16)
+- Run 13: added Bank 3 (`0x0880000000`, `2048 MB`); XNU booted cleanly above 4 GB.
+- Run 14: added Bank 4 up to `0x097DE00000` (keeping `EL2 EarlyMem` `0x097DE00000..0x097FFFFFFF` reserved); XNU window grew to `4032 MB` (`0xFC000000`), `pmap_startup()` `38048 us`.
+- Run 15: enabled verified `a50s_extra_ram` (Bank 0 around `loader.efi`, Bank 1 around moved payload, high-top 30 MB); `extra_ram_claim()` verified `803 MB` in 5 ranges (0 MB failed) -> **`4835 MB` (~4.8 GB)** total (`max_mem 0x12e3e0000`). Item 3 is complete.
 
 ## Build #10 and #12 — SMP (2026-12-16)
 - Added `patches/psci-affinity-fix.py` to treat 32-bit PSCI 0.1 `AFFINITY_INFO` `-1` (`0xFFFFFFFF`) as signed `PSCI_NOT_SUPPORTED` in `xnuloader/loader.c`, and added `cpus` workflow input.

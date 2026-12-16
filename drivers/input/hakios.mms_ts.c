@@ -14,6 +14,21 @@
 #include <sys/hakios.xnu.h>
 #include <sys/systm.h>
 
+extern kern_return_t gic_v3_spi_attach(uint32_t intid, bool edge,
+    void (*handler)(void *context, uint32_t intid), void *context);
+extern void gic_v3_spi_detach(uint32_t intid);
+extern uint64_t gic_v3_spi_count(uint32_t intid);
+
+/* Verified GIC-400 (GICv2) distributor and guaranteed-unused test INTID (a50s_live.dts + interrupts.txt) */
+#define GICD_BASE           0x12301000ULL
+#define GICD_SIZE           0x1000
+#define GICD_CTLR           0x000
+#define GICD_TYPER          0x004
+#define GICD_IIDR           0x008
+#define GICD_ISPENDR(n)     (0x200u + 4u * (n))
+#define GICD_ITARGETSR(n)   (0x800u + (n))
+#define GIC_TEST_INTID      56u
+
 /* Verified physical bases (Exynos 9611 / SM-A507FN) */
 #define CMU_PERI_BASE       0x10030000ULL
 #define CMU_PERI_SIZE       0x8000
@@ -383,11 +398,66 @@ mms_poll_once(vm_offset_t i2c, struct mms_touch_state *st)
 }
 
 static void
+gic_test_handler(void *context, uint32_t intid)
+{
+	(void)intid;
+	volatile uint32_t *hits = (volatile uint32_t *)context;
+	__atomic_add_fetch(hits, 1u, __ATOMIC_RELAXED);
+}
+
+static void
+a50s_gic_spi_test(void)
+{
+	vm_offset_t gicd = ml_io_map(GICD_BASE, GICD_SIZE);
+	if (!gicd) {
+		say("gic_test: ml_io_map(0x%llx) failed", GICD_BASE);
+		return;
+	}
+
+	uint32_t ctlr = mmio_r32(gicd, GICD_CTLR);
+	uint32_t typer = mmio_r32(gicd, GICD_TYPER);
+	uint32_t iidr = mmio_r32(gicd, GICD_IIDR);
+	uint32_t cpus = ((typer >> 5) & 0x7u) + 1u;
+	uint32_t max_intid = 32u * ((typer & 0x1Fu) + 1u);
+
+	if (GIC_TEST_INTID >= max_intid) {
+		say("gic_test: intid %u out of range (max %u)", GIC_TEST_INTID, max_intid);
+		ml_io_unmap(gicd, GICD_SIZE);
+		return;
+	}
+
+	uint32_t hits = 0;
+	kern_return_t kr = gic_v3_spi_attach(GIC_TEST_INTID, true, gic_test_handler, &hits);
+	if (kr != KERN_SUCCESS) {
+		say("gic_test: gic_v3_spi_attach(%u) failed (%d)", GIC_TEST_INTID, kr);
+		ml_io_unmap(gicd, GICD_SIZE);
+		return;
+	}
+
+	uint8_t target = *(volatile uint8_t *)(gicd + GICD_ITARGETSR(GIC_TEST_INTID));
+	mmio_w32(gicd, GICD_ISPENDR(GIC_TEST_INTID / 32u), 1u << (GIC_TEST_INTID % 32u));
+	__builtin_arm_dsb(0xf);
+
+	for (int i = 0; i < 25 && __atomic_load_n(&hits, __ATOMIC_ACQUIRE) == 0u; i++) {
+		mms_msleep(2);
+	}
+
+	uint32_t got = __atomic_load_n(&hits, __ATOMIC_ACQUIRE);
+	uint64_t gic_cnt = gic_v3_spi_count(GIC_TEST_INTID);
+	say("gic_test: ctlr=0x%08x typer=0x%08x iidr=0x%08x cpus=%u max_intid=%u intid=%u target=0x%02x hits=%u gic_count=%llu",
+	    ctlr, typer, iidr, cpus, max_intid, GIC_TEST_INTID, target, got, (unsigned long long)gic_cnt);
+
+	gic_v3_spi_detach(GIC_TEST_INTID);
+	ml_io_unmap(gicd, GICD_SIZE);
+}
+
+static void
 mms_ts_probe_thread(void *arg, wait_result_t wait_result)
 {
 	(void)arg;
 	(void)wait_result;
 
+	a50s_gic_spi_test();
 	say("mms_ts: probe thread start");
 
 	vm_offset_t cmu  = ml_io_map(CMU_PERI_BASE, CMU_PERI_SIZE);
