@@ -7,6 +7,9 @@ Applies cleanly on top of Scion-Project/scion-kernel:
      A50s already keeps XNU's boot window below 4 GB so hc_dma_alloc() works natively.
   2. Reads verified PMU UFS_PHY_CONTROL (+0x724) before mapping/reading UFSHCI 0x13520000
      so XNU skips UFSHCI safely if S-Boot/UEFI left the UFS PHY isolated.
+  3. On A50s without UEFI's BlockIO reference (hc_layout_ref == NULL), proves the
+     PRDT entry size (128 bytes FMP type 3, or 16 bytes type 0) read-only by reading
+     LUN 0 LBA 0-1 and checking MBR 0x55AA + GPT "EFI PART" before reading the GPT.
 """
 from pathlib import Path
 import sys
@@ -72,8 +75,151 @@ def patch_ufshc(root: Path) -> None:
         raise SystemExit("ufs-a50s: hc_own_probe map block not found")
     text = text.replace(old_map, new_map, 1)
 
+    # 3. Allow A50s without UEFI reference (hc_layout_ref == NULL) to keep 128-byte UCD room
+    old_verdict = (
+        "\t\t\tif (hc_soc->prdt_bytes && verdict < 0) {\n"
+        "\t\t\t\t/*\n"
+        "\t\t\t\t * UEFI's leftovers do not decide (ro6: a read of its whose table this file misread): said, and\n"
+        "\t\t\t\t * the layout read -- this driver's own READ of LUN 0's blocks 0-1 against the loader's -- does.\n"
+        "\t\t\t\t */\n"
+        "\t\t\t\thc_soc_own.prd_entry = 16;\n"
+        "\t\t\t\tif (hc_layout_ref == NULL && hc_step >= 4) {\n"
+        "\t\t\t\t\tno = \"UEFI's own read is not laid out as this driver would lay out its own, and no reference to \"\n"
+        "\t\t\t\t\t    \"read against\";\n"
+        "\t\t\t\t} else {\n"
+        "\t\t\t\t\thc_say(\"ufs: own: UEFI's leftover read is not laid out as this driver reads it (above): not \"\n"
+        "\t\t\t\t\t    \"decisive; PRDT entries of 16 bytes, to be proven by the layout read before anything else\\n\");\n"
+        "\t\t\t\t}\n"
+        "\t\t\t} else if (hc_soc->prdt_bytes && verdict == 0) {\n"
+        "\t\t\t\t/*\n"
+        "\t\t\t\t * No read of UEFI's left to tell the entry size by (UEFI reuses its slots): 16 bytes,\n"
+        "\t\t\t\t * the one that is harmless if wrong -- two 16-byte entries (32 bytes) are no whole\n"
+        "\t\t\t\t * 128-byte entry, so a controller on 128 has no entry to write into and the layout\n"
+        "\t\t\t\t * read fails; one on 16 reads. The layout read before anything else decides.\n"
+        "\t\t\t\t */\n"
+        "\t\t\t\thc_soc_own.prd_entry = 16;\n"
+        "\t\t\t\tif (hc_layout_ref == NULL && hc_step >= 4) {\n"
+        "\t\t\t\t\tno = \"no read of UEFI's to check this driver's layout against, and no reference to read against\";\n"
+        "\t\t\t\t} else {\n"
+        "\t\t\t\t\thc_say(\"ufs: own: no read of UEFI's to check this driver's layout against: PRDT entries of 16 \"\n"
+        "\t\t\t\t\t    \"bytes, to be proven by the layout read before anything else is read\\n\");\n"
+        "\t\t\t\t}\n"
+        "\t\t\t} else if (hc_soc->prdt_bytes) {"
+    )
+    new_verdict = (
+        "\t\t\tif (hc_soc->prdt_bytes && verdict <= 0 && EXYNOS_UFS_HCI_PA == 0x13520000UL && hc_layout_ref == NULL) {\n"
+        "\t\t\t\thc_soc_own.prd_entry = 128;\n"
+        "\t\t\t\thc_say(\"ufs: own: a50s: no UEFI reference read; reserving 128-byte PRDT slots and verifying MBR+GPT (128/16) before GPT read\\n\");\n"
+        "\t\t\t} else if (hc_soc->prdt_bytes && verdict < 0) {\n"
+        "\t\t\t\thc_soc_own.prd_entry = 16;\n"
+        "\t\t\t\tif (hc_layout_ref == NULL && hc_step >= 4) {\n"
+        "\t\t\t\t\tno = \"UEFI's own read is not laid out as this driver would lay out its own, and no reference to \"\n"
+        "\t\t\t\t\t    \"read against\";\n"
+        "\t\t\t\t} else {\n"
+        "\t\t\t\t\thc_say(\"ufs: own: UEFI's leftover read is not laid out as this driver reads it (above): not \"\n"
+        "\t\t\t\t\t    \"decisive; PRDT entries of 16 bytes, to be proven by the layout read before anything else\\n\");\n"
+        "\t\t\t\t}\n"
+        "\t\t\t} else if (hc_soc->prdt_bytes && verdict == 0) {\n"
+        "\t\t\t\thc_soc_own.prd_entry = 16;\n"
+        "\t\t\t\tif (hc_layout_ref == NULL && hc_step >= 4) {\n"
+        "\t\t\t\t\tno = \"no read of UEFI's to check this driver's layout against, and no reference to read against\";\n"
+        "\t\t\t\t} else {\n"
+        "\t\t\t\t\thc_say(\"ufs: own: no read of UEFI's to check this driver's layout against: PRDT entries of 16 \"\n"
+        "\t\t\t\t\t    \"bytes, to be proven by the layout read before anything else is read\\n\");\n"
+        "\t\t\t\t}\n"
+        "\t\t\t} else if (hc_soc->prdt_bytes) {"
+    )
+    if old_verdict not in text:
+        raise SystemExit("ufs-a50s: hc_own_probe verdict block not found")
+    text = text.replace(old_verdict, new_verdict, 1)
+
+    # 4. In hc_layout_read(): when A50s has no UEFI reference, verify MBR (0x55AA) + GPT ("EFI PART") with PRDT 128 or 16
+    old_layout_ref = (
+        "\tif (hc_layout_ref == NULL || hc_layout_ref_blocks < 2) {\n"
+        "\t\treturn \"no reference read of the loader's to check this driver's layout against\";\n"
+        "\t}\n"
+        "\tif (s->data_size < sizeof(got)) {\n"
+        "\t\treturn \"slot 0's page is too small for the layout read\";\n"
+        "\t}\n"
+        "\thc_pol.read_luns = 1;                   /* LUN 0 only, for this one read */\n"
+        "\tfor (int tries = 0; tries < 20 && e != 0 && !hc_dead; tries++) {\n"
+        "\t\te = hc_scsi0(0, tur, sizeof(tur), 0, NULL, \"LUN 0's TEST UNIT READY (layout read)\", true);\n"
+        "\t\tif (e == EAGAIN || e == EIO) {\n"
+        "\t\t\tIOSleep(10);\n"
+        "\t\t} else if (e != 0) {\n"
+        "\t\t\tbreak;\n"
+        "\t\t}\n"
+        "\t}\n"
+        "\tif (e != 0) {\n"
+        "\t\thc_pol.read_luns = saved;\n"
+        "\t\treturn \"LUN 0 does not answer TEST UNIT READY: no layout read\";\n"
+        "\t}\n"
+        "\tmemset(s->data, 0xa5, sizeof(got));     /* (what a read that wrote nothing would leave: never the reference) */\n"
+        "\tmemset(got, 0x5a, sizeof(got));\n"
+        "\te = hc_scsi0(0, read10, sizeof(read10), sizeof(got), got, \"the layout read (READ(10), LUN 0, LBA 0-1)\", false);\n"
+        "\thc_pol.read_luns = saved;\n"
+        "\tif (e != 0) {\n"
+        "\t\thc_say(\"ufs: own: layout read: READ(10) of LUN 0's blocks 0-1 failed (%d; OCS %x, doorbell %08x, IS %08x)\\n\", e,\n"
+        "\t\t    hc_slots[SLOT_CONTROL].utrd[2] & 0xff, hc_read(UFSHC_UTRLDBR), hc_read(UFSHC_IS));\n"
+        "\t\treturn \"the layout read (READ(10) of LUN 0, LBA 0-1, this driver's descriptor) failed\";\n"
+        "\t}"
+    )
+    new_layout_ref = (
+        "\tbool a50s_gpt_check = (EXYNOS_UFS_HCI_PA == 0x13520000UL && hc_layout_ref == NULL);\n"
+        "\tif (!a50s_gpt_check && (hc_layout_ref == NULL || hc_layout_ref_blocks < 2)) {\n"
+        "\t\treturn \"no reference read of the loader's to check this driver's layout against\";\n"
+        "\t}\n"
+        "\tif (s->data_size < sizeof(got)) {\n"
+        "\t\treturn \"slot 0's page is too small for the layout read\";\n"
+        "\t}\n"
+        "\thc_pol.read_luns = 1;                   /* LUN 0 only, for this one read */\n"
+        "\tfor (int tries = 0; tries < 20 && e != 0 && !hc_dead; tries++) {\n"
+        "\t\te = hc_scsi0(0, tur, sizeof(tur), 0, NULL, \"LUN 0's TEST UNIT READY (layout read)\", true);\n"
+        "\t\tif (e == EAGAIN || e == EIO) {\n"
+        "\t\t\tIOSleep(10);\n"
+        "\t\t} else if (e != 0) {\n"
+        "\t\t\tbreak;\n"
+        "\t\t}\n"
+        "\t}\n"
+        "\tif (e != 0) {\n"
+        "\t\thc_pol.read_luns = saved;\n"
+        "\t\treturn \"LUN 0 does not answer TEST UNIT READY: no layout read\";\n"
+        "\t}\n"
+        "\tif (a50s_gpt_check) {\n"
+        "\t\tstatic const uint32_t sizes[2] = { 128, 16 };\n"
+        "\t\tfor (int k = 0; k < 2; k++) {\n"
+        "\t\t\thc_soc_own.prd_entry = sizes[k];\n"
+        "\t\t\tmemset(s->data, 0xa5, sizeof(got));\n"
+        "\t\t\tmemset(got, 0x5a, sizeof(got));\n"
+        "\t\t\tFlushPoC_DcacheRegion((vm_offset_t)s->data, sizeof(got));\n"
+        "\t\t\te = hc_scsi0(0, read10, sizeof(read10), sizeof(got), got, \"a50s layout check (READ(10), LUN 0, LBA 0-1)\", false);\n"
+        "\t\t\thc_say(\"ufs: own: a50s: PRDT=%u e=%d OCS=%x LBA0[510..511]=%02x%02x LBA1[0..7]=%02x%02x%02x%02x%02x%02x%02x%02x\\n\",\n"
+        "\t\t\t    sizes[k], e, hc_slots[SLOT_CONTROL].utrd[2] & 0xff, got[510], got[511],\n"
+        "\t\t\t    got[4096], got[4097], got[4098], got[4099], got[4100], got[4101], got[4102], got[4103]);\n"
+        "\t\t\tif (e == 0 && got[510] == 0x55 && got[511] == 0xaa && memcmp(got + 4096, \"EFI PART\", 8) == 0) {\n"
+        "\t\t\t\thc_pol.read_luns = saved;\n"
+        "\t\t\t\treturn NULL;\n"
+        "\t\t\t}\n"
+        "\t\t}\n"
+        "\t\thc_pol.read_luns = saved;\n"
+        "\t\treturn \"a50s: LUN 0 LBA 0-1 did not return MBR 55AA + GPT EFI PART with PRDT 128 or 16\";\n"
+        "\t}\n"
+        "\tmemset(s->data, 0xa5, sizeof(got));     /* (what a read that wrote nothing would leave: never the reference) */\n"
+        "\tmemset(got, 0x5a, sizeof(got));\n"
+        "\te = hc_scsi0(0, read10, sizeof(read10), sizeof(got), got, \"the layout read (READ(10), LUN 0, LBA 0-1)\", false);\n"
+        "\thc_pol.read_luns = saved;\n"
+        "\tif (e != 0) {\n"
+        "\t\thc_say(\"ufs: own: layout read: READ(10) of LUN 0's blocks 0-1 failed (%d; OCS %x, doorbell %08x, IS %08x)\\n\", e,\n"
+        "\t\t    hc_slots[SLOT_CONTROL].utrd[2] & 0xff, hc_read(UFSHC_UTRLDBR), hc_read(UFSHC_IS));\n"
+        "\t\treturn \"the layout read (READ(10) of LUN 0, LBA 0-1, this driver's descriptor) failed\";\n"
+        "\t}"
+    )
+    if old_layout_ref not in text:
+        raise SystemExit("ufs-a50s: hc_layout_read block not found")
+    text = text.replace(old_layout_ref, new_layout_ref, 1)
+
     p.write_text(text, encoding="utf-8")
-    print(f"Patched {p} for A50s read-only UFS probe (+0x724)")
+    print(f"Patched {p} for A50s read-only UFS probe + MBR/GPT layout check")
 
 
 def main() -> None:
