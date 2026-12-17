@@ -23,10 +23,13 @@
 #define EXYNOS_DSIM0_PA                       0x148E0000UL
 
 /* Storage (UFS 2.1) */
-#define EXYNOS_UFS_HCI_PA                     0x13520000UL
-#define EXYNOS_UFS_VS_PA                      0x13521100UL
-#define EXYNOS_UFS_UNIPRO_PA                  0x13530000UL
-#define EXYNOS_UFS_PMA_PA                     0x13524000UL
+#define EXYNOS_UFS_HCI_PA                     0x13520000UL /* D: a50s_live.dts ufs reg[0], /proc/iomem */
+#define EXYNOS_UFS_VS_PA                      0x13521100UL /* D: a50s_live.dts ufs reg[1], /proc/iomem */
+#define EXYNOS_UFS_UNIPRO_PA                  0x13510000UL /* D: a50s_live.dts ufs reg[2] 0x8000, /proc/iomem */
+#define EXYNOS_UFS_PMA_PA                     0x13524000UL /* D: a50s_live.dts ufs-phy reg, /proc/iomem */
+#define EXYNOS_UFS_PMU_PHY_PA                 0x11860724UL /* guess: PMU 0x11860000 + 0x724 (Exynos 9810 offset; pre-check checks 0x720 and 0x724) */
+#define EXYNOS_UFS_SYSREG_COH_PA              0x13411010UL /* D: a50s_live.dts sysreg_fsys 0x13410000 + ufs-dma-coherency 0x1010 */
+#define EXYNOS_UFS_EXY_SYSREG_COH_BITS        0x300u       /* D: a50s_live.dts ufs-dma-coherency mask/val 0x300 */
 
 /* USB */
 #define EXYNOS_USB_DWC3_PA                    0x13200000UL
