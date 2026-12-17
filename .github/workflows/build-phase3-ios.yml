@@ -1,6 +1,11 @@
 name: Build Phase 3 Full iOS System & Boot Image (a50s / Exynos 9611)
 
 on:
+  push:
+    branches:
+      - phase3
+    paths:
+      - '.github/workflows/build-phase3-ios.yml'
   workflow_dispatch:
     inputs:
       boot_secs:
