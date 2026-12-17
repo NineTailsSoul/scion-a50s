@@ -15,6 +15,10 @@ on:
         description: "Optional extra kernel boot-args"
         required: false
         default: ""
+      ramdisk_mode:
+        description: "Ramdisk image: root.apfs (APFS + init) or hello (one-shot smoke test)"
+        required: false
+        default: "root.apfs"
 
 env:
   OS_PROFILE: ios-16.5
@@ -113,12 +117,13 @@ jobs:
             (cd scion-kernel && python3 tools/soc-runtime.py)
           fi
 
-      - name: Patch xnuloader for ARMv8.0-A (nop out PAN/UAO), PSCI 0.1 affinity, <4 GB boot window, and A50s UFS read-only probe
+      - name: Patch xnuloader for ARMv8.0-A (nop out PAN/UAO), PSCI 0.1 affinity, <4 GB boot window, A50s UFS, and standalone APFS
         run: |
           python3 scion-a50s/patches/armv80-compat.py scion-kernel
           python3 scion-a50s/patches/psci-affinity-fix.py scion-kernel
           python3 scion-a50s/patches/low-window-32bit.py scion-kernel
           python3 scion-a50s/patches/ufs-a50s.py scion-kernel
+          python3 scion-a50s/patches/alone-apfs.py scion-kernel
 
       - name: Cache theos toolchain and iPhoneOS16.5.sdk
         id: theos-cache
@@ -156,7 +161,7 @@ jobs:
             scion-kernel/xnu-deps/MacOSX13.3.sdk
           key: xnu-deps-src-v1
 
-      - name: Configure a50s_defconfig, fetch XNU tree, build kernel, loader & hello ramdisk
+      - name: Configure a50s_defconfig, fetch XNU tree, build kernel, loader & ramdisk
         working-directory: scion-kernel
         run: |
           python3 tools/hakios-config.py defconfig a50s_defconfig
@@ -168,7 +173,12 @@ jobs:
 
           xnuloader/mkidentity.sh --placeholder
           xnuloader/build.sh
-          make hello
+          RAMDISK_MODE="${{ inputs.ramdisk_mode || 'root.apfs' }}"
+          if [ "$RAMDISK_MODE" = "hello" ]; then
+            make hello
+          else
+            ALONE=1 BT=0 WIFID=0 DEVICE=none ./userland/build.sh
+          fi
 
       - name: Pack Phase 2 flashable boot image (xnu-a50s-phase2.img)
         working-directory: scion-kernel
@@ -176,17 +186,25 @@ jobs:
           K=hakios-kernel
           [ -f "$K" ] || K=xnu-src/xnu-8796.121.2/BUILD/obj/DEVELOPMENT_ARM64_BCM2837/mach.development.bcm2837
           FD=$(find Mu-Silicium/Build -name SILICIUM_UEFI.fd | head -1)
-          test -f "$K" && test -f "$FD" && test -f xnuloader/loader.efi && test -f userland/hello
+          RAMDISK_MODE="${{ inputs.ramdisk_mode || 'root.apfs' }}"
+          if [ "$RAMDISK_MODE" = "hello" ]; then
+            RD=userland/hello
+            EXTRA_HELLO="hello_wait=$((${{ inputs.boot_secs || '90' }} + 30)) "
+          else
+            RD=userland/root.apfs
+            EXTRA_HELLO=""
+          fi
+          test -f "$K" && test -f "$FD" && test -f xnuloader/loader.efi && test -f "$RD"
 
           BOOT_SECS="${{ inputs.boot_secs || '90' }}"
           CPUS="${{ inputs.cpus || '1' }}"
-          CMDLINE="loader_return_after=$BOOT_SECS hello_wait=$((BOOT_SECS + 30)) -v cpus=$CPUS bootcpu=0 ufs_native=4 ufs_native_soc=exynos9810 ufs_native_step=5 ufs_native_ro=1 ufs_native_buffer=4096 ${{ inputs.extra_cmdline }}"
+          CMDLINE="loader_return_after=$BOOT_SECS ${EXTRA_HELLO}-v cpus=$CPUS bootcpu=0 ufs_native=4 ufs_native_soc=exynos9810 ufs_native_step=5 ufs_native_ro=1 ufs_native_buffer=4096 ${{ inputs.extra_cmdline }}"
           echo "Boot cmdline: $CMDLINE"
 
           python3 xnuloader/mkpayload.py -o payload.bin \
             loader.efi=xnuloader/loader.efi \
             kernel="$K" \
-            ramdisk=userland/hello \
+            ramdisk="$RD" \
             --cmdline "$CMDLINE"
 
           mkdir -p out

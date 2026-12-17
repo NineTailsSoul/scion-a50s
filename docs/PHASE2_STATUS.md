@@ -17,8 +17,9 @@
   Checked: 3 + 3 hits in the old loader.efi, 0 in the new one.
 
 ## Not done yet
-- GIC interrupt routing (Item 4 Step 1 done in Run 19: `gic_test` SPI `56` fired on big core `target=0x10`, `hits=1`, alongside `cpus=7` and `4835 MB` RAM via `patches/low-window-32bit.py`; Step 2 in progress: real hardware `i2c_4` SPI `283` test)
-- Real root disk and `launchd` (UFS)
+- Item 4 (GIC interrupt routing): **COMPLETE** (Run 19 `gic_test` SPI 56 on big core + Run 20 real `i2c_4` SPI `283` IRQ test passed with zero panics).
+- Item 5 Steps 1–2 (Read-only UFS probe & GPT enumeration): **COMPLETE** (`041bef6`, Run 22–25: PMU `+0x724`, UNIPRO `0x13510000`, `ufs_native=4 ufs_native_soc=exynos9810 ufs_native_step=5 ufs_native_ro=1 ufs_native_buffer=4096`; all 5 LUNs and 33 GPT partitions verified by XNU's own UFS driver alongside `cpus=7`, `4835 MB` RAM, and `mms_ts` multitouch).
+- Item 5 Step 3 (Standalone `root.apfs` + `init` as `/sbin/launchd` PID 1): **IN PROGRESS** (`patches/alone-apfs.py` + `ALONE=1` in workflow).
 
 ## Build #13–#15 — More RAM (2026-12-16)
 - Run 13: added Bank 3 (`0x0880000000`, `2048 MB`); XNU booted cleanly above 4 GB.
