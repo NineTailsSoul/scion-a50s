@@ -9,7 +9,8 @@ Applies cleanly on top of Scion-Project/scion-kernel:
      so XNU skips UFSHCI safely if S-Boot/UEFI left the UFS PHY isolated.
   3. On A50s without UEFI's BlockIO reference (hc_layout_ref == NULL), proves the
      PRDT entry size (128 bytes FMP type 3, or 16 bytes type 0) read-only by reading
-     LUN 0 LBA 0-1 and checking MBR 0x55AA + GPT "EFI PART" before reading the GPT.
+     LUN 0 LBA 0 and LBA 1 (one 4 KB block each, fitting BCM2837's 4 KB PAGE_SIZE)
+     and checking MBR 0x55AA + GPT "EFI PART" before enumerating the GPT.
 """
 from pathlib import Path
 import sys
@@ -133,7 +134,7 @@ def patch_ufshc(root: Path) -> None:
         raise SystemExit("ufs-a50s: hc_own_probe verdict block not found")
     text = text.replace(old_verdict, new_verdict, 1)
 
-    # 4. In hc_layout_read(): when A50s has no UEFI reference, verify MBR (0x55AA) + GPT ("EFI PART") with PRDT 128 or 16
+    # 4. In hc_layout_read(): on A50s without UEFI ref, read LBA 0 and LBA 1 (4 KB each) and verify MBR 55AA + GPT "EFI PART"
     old_layout_ref = (
         "\tif (hc_layout_ref == NULL || hc_layout_ref_blocks < 2) {\n"
         "\t\treturn \"no reference read of the loader's to check this driver's layout against\";\n"
@@ -169,7 +170,7 @@ def patch_ufshc(root: Path) -> None:
         "\tif (!a50s_gpt_check && (hc_layout_ref == NULL || hc_layout_ref_blocks < 2)) {\n"
         "\t\treturn \"no reference read of the loader's to check this driver's layout against\";\n"
         "\t}\n"
-        "\tif (s->data_size < sizeof(got)) {\n"
+        "\tif (s->data_size < (a50s_gpt_check ? BLOCK : sizeof(got))) {\n"
         "\t\treturn \"slot 0's page is too small for the layout read\";\n"
         "\t}\n"
         "\thc_pol.read_luns = 1;                   /* LUN 0 only, for this one read */\n"
@@ -187,16 +188,24 @@ def patch_ufshc(root: Path) -> None:
         "\t}\n"
         "\tif (a50s_gpt_check) {\n"
         "\t\tstatic const uint32_t sizes[2] = { 128, 16 };\n"
+        "\t\tstatic const uint8_t read_lba0[10] = { 0x28, 0, 0, 0, 0, 0, 0, 0, 1, 0 };\n"
+        "\t\tstatic const uint8_t read_lba1[10] = { 0x28, 0, 0, 0, 0, 1, 0, 0, 1, 0 };\n"
         "\t\tfor (int k = 0; k < 2; k++) {\n"
+        "\t\t\tint e0, e1 = -1;\n"
         "\t\t\thc_soc_own.prd_entry = sizes[k];\n"
-        "\t\t\tmemset(s->data, 0xa5, sizeof(got));\n"
+        "\t\t\tmemset(s->data, 0xa5, BLOCK);\n"
         "\t\t\tmemset(got, 0x5a, sizeof(got));\n"
-        "\t\t\tFlushPoC_DcacheRegion((vm_offset_t)s->data, sizeof(got));\n"
-        "\t\t\te = hc_scsi0(0, read10, sizeof(read10), sizeof(got), got, \"a50s layout check (READ(10), LUN 0, LBA 0-1)\", false);\n"
-        "\t\t\thc_say(\"ufs: own: a50s: PRDT=%u e=%d OCS=%x LBA0[510..511]=%02x%02x LBA1[0..7]=%02x%02x%02x%02x%02x%02x%02x%02x\\n\",\n"
-        "\t\t\t    sizes[k], e, hc_slots[SLOT_CONTROL].utrd[2] & 0xff, got[510], got[511],\n"
+        "\t\t\tFlushPoC_DcacheRegion((vm_offset_t)s->data, BLOCK);\n"
+        "\t\t\te0 = hc_scsi0(0, read_lba0, sizeof(read_lba0), BLOCK, got, \"a50s layout LBA 0\", false);\n"
+        "\t\t\tif (e0 == 0) {\n"
+        "\t\t\t\tmemset(s->data, 0xa5, BLOCK);\n"
+        "\t\t\t\tFlushPoC_DcacheRegion((vm_offset_t)s->data, BLOCK);\n"
+        "\t\t\t\te1 = hc_scsi0(0, read_lba1, sizeof(read_lba1), BLOCK, got + BLOCK, \"a50s layout LBA 1\", false);\n"
+        "\t\t\t}\n"
+        "\t\t\thc_say(\"ufs: own: a50s: PRDT=%u e0=%d e1=%d OCS=%x LBA0[510..511]=%02x%02x LBA1[0..7]=%02x%02x%02x%02x%02x%02x%02x%02x\\n\",\n"
+        "\t\t\t    sizes[k], e0, e1, hc_slots[SLOT_CONTROL].utrd[2] & 0xff, got[510], got[511],\n"
         "\t\t\t    got[4096], got[4097], got[4098], got[4099], got[4100], got[4101], got[4102], got[4103]);\n"
-        "\t\t\tif (e == 0 && got[510] == 0x55 && got[511] == 0xaa && memcmp(got + 4096, \"EFI PART\", 8) == 0) {\n"
+        "\t\t\tif (e0 == 0 && e1 == 0 && got[510] == 0x55 && got[511] == 0xaa && memcmp(got + 4096, \"EFI PART\", 8) == 0) {\n"
         "\t\t\t\thc_pol.read_luns = saved;\n"
         "\t\t\t\treturn NULL;\n"
         "\t\t\t}\n"
@@ -219,7 +228,7 @@ def patch_ufshc(root: Path) -> None:
     text = text.replace(old_layout_ref, new_layout_ref, 1)
 
     p.write_text(text, encoding="utf-8")
-    print(f"Patched {p} for A50s read-only UFS probe + MBR/GPT layout check")
+    print(f"Patched {p} for A50s read-only UFS probe + 4KB MBR/GPT layout check")
 
 
 def main() -> None:
