@@ -1,0 +1,264 @@
+name: Build Phase 3 Full iOS System & Boot Image (a50s / Exynos 9611)
+
+on:
+  workflow_dispatch:
+    inputs:
+      boot_secs:
+        description: "Auto-return timeout in seconds (loader_return_after, 0 = unlimited)"
+        required: false
+        default: "120"
+      cpus:
+        description: "Number of CPUs for XNU (cpus=N)"
+        required: false
+        default: "7"
+      extra_cmdline:
+        description: "Optional extra kernel boot-args"
+        required: false
+        default: ""
+      ipsw_url:
+        description: "Optional custom URL for iPhone10,3,iPhone10,6_16.5_20F66_Restore.ipsw"
+        required: false
+        default: ""
+
+env:
+  OS_PROFILE: ios-16.5
+  THEOS: ${{ github.workspace }}/../theos
+  TOOLCHAIN_URL: https://github.com/L1ghtmann/llvm-project/releases/latest/download/iOSToolchain-x86_64.tar.xz
+  SDKS_REPO: https://github.com/theos/sdks.git
+  IPSW_SHA256: c1091c401f67e3aa7cdfeb2cc19e6c79be3c957aae4e097a019e9ccea07d52f2
+  IPSW_SIZE: "6165698198"
+
+jobs:
+  build-phase3:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - name: Free extra runner disk space for 6.1 GB IPSW + 2.5 GB system.apfs
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
+          df -h
+
+      - name: Checkout scion-a50s
+        uses: actions/checkout@v4
+        with:
+          path: scion-a50s
+
+      - name: Install build dependencies (UEFI + XNU + Mesa + 7zip >= 23)
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends \
+            build-essential uuid-dev iasl git nasm python3-venv python3-pip \
+            clang lld llvm gcc-aarch64-linux-gnu g++-aarch64-linux-gnu \
+            mono-devel dos2unix curl perl xz-utils flex bison m4 \
+            autoconf automake libtool-bin meson ninja-build jq 7zip
+
+          # Ensure '7z' is >= 23 for APFS DMG extraction (Ubuntu 24.04 7zip package provides 7zz)
+          ZVER=$(7z i 2>/dev/null | awk '/7-Zip/{print $3; exit}' | cut -d. -f1 || true)
+          if [ -z "$ZVER" ] || [ "$ZVER" -lt 23 ] 2>/dev/null; then
+            if command -v 7zz >/dev/null; then
+              sudo ln -sf "$(command -v 7zz)" /usr/local/bin/7z
+            else
+              mkdir -p /tmp/7z && curl -sL --fail https://7-zip.org/a/7z2409-linux-x64.tar.xz | tar -xJ -C /tmp/7z
+              sudo install -m 0755 /tmp/7z/7zz /usr/local/bin/7z
+              rm -rf /tmp/7z
+            fi
+          fi
+          7z i | head -n 3
+
+      - name: Clone scion-kernel, Mu-Silicium, and hakios-uefi (upstream-mac)
+        run: |
+          git clone --filter=blob:none https://github.com/Scion-Project/scion-kernel.git scion-kernel
+          git -C scion-kernel checkout abdab26e
+          git clone https://github.com/Project-Silicium/Mu-Silicium.git scion-kernel/Mu-Silicium
+          git -C scion-kernel/Mu-Silicium checkout e51cd877e31c
+          git -C scion-kernel/Mu-Silicium submodule update --init --depth 1
+          git clone --depth 1 -b upstream-mac https://github.com/Scion-Project/hakios-uefi.git hakios-uefi-mac
+
+      - name: Patch Mu-Silicium with a50s platform + Scion XNU payload hook & build UEFI
+        run: |
+          bash scion-a50s/uefi/apply.sh scion-kernel/Mu-Silicium
+          cp -v hakios-uefi-mac/files/Silicon/Silicium/SiliciumPkg/Library/BootManagerLib/XnuLoader.* \
+            scion-kernel/Mu-Silicium/Silicon/Silicium/SiliciumPkg/Library/BootManagerLib/
+          git -C scion-kernel/Mu-Silicium apply ../../hakios-uefi-mac/hakios.patch \
+            || git -C scion-kernel/Mu-Silicium apply --ignore-whitespace ../../hakios-uefi-mac/hakios.patch
+
+          cd scion-kernel/Mu-Silicium
+          python3 -m venv .venv
+          source .venv/bin/activate
+          pip install --upgrade pip
+          pip install -r pip-requirements.txt
+          python3 build_uefi.py -d a50s -r RELEASE
+
+      - name: Overlay exynos9611 SoC, a50s device, and xnuloader platform into scion-kernel
+        run: |
+          mkdir -p scion-kernel/socs/exynos9611 scion-kernel/devices/a50s
+          cp -a scion-a50s/soc/. scion-kernel/socs/exynos9611/
+          cp -a scion-a50s/configs scion-a50s/drivers scion-a50s/device.conf scion-kernel/devices/a50s/
+          cp -v scion-a50s/xnuloader/platforms/a50s.c scion-kernel/xnuloader/platforms/a50s.c
+          python3 scion-a50s/patches/mms-ts-hook.py scion-kernel
+
+          python3 - <<'PY'
+          from pathlib import Path
+
+          mf = Path("scion-kernel/devices/manifest.conf")
+          txt = mf.read_text()
+          if "soc exynos9611" not in txt:
+              txt += "\nsoc exynos9611\n\tpath        socs/exynos9611\n"
+          if "device a50s" not in txt:
+              txt += "\ndevice a50s\n\tpath        devices/a50s\n"
+          mf.write_text(txt)
+
+          lc = Path("scion-kernel/xnuloader/loader.c")
+          ltxt = lc.read_text()
+          assert '#include "platforms/starlte.c"' in ltxt
+          assert '&platform_starlte,' in ltxt
+          if 'platforms/a50s.c' not in ltxt:
+              ltxt = ltxt.replace('#include "platforms/starlte.c"',
+                                  '#include "platforms/starlte.c"\n#include "platforms/a50s.c"', 1)
+              ltxt = ltxt.replace('&platform_starlte,',
+                                  '&platform_starlte,\n\t&platform_a50s,', 1)
+          lc.write_text(ltxt)
+
+          mk = Path("scion-kernel/mkxnuimg.py")
+          mtxt = mk.read_text()
+          if "'a50s':" not in mtxt:
+              needle = "'starlte': dict(fd_base=0x8F000000, gzip=False, append_dtb=False, dtb_arg=False, header_size=True),"
+              assert needle in mtxt
+              add = needle + "\n    'a50s': dict(fd_base=0x92000000, gzip=False, append_dtb=False, dtb_arg=False, header_size=True),"
+              mtxt = mtxt.replace(needle, add, 1)
+          mk.write_text(mtxt)
+          PY
+
+          if [ -f scion-kernel/tools/soc-runtime.py ]; then
+            (cd scion-kernel && python3 tools/soc-runtime.py)
+          fi
+
+      - name: Patch xnuloader and UFS driver for a50s
+        run: |
+          python3 scion-a50s/patches/armv80-compat.py scion-kernel
+          python3 scion-a50s/patches/psci-affinity-fix.py scion-kernel
+          python3 scion-a50s/patches/low-window-32bit.py scion-kernel
+          python3 scion-a50s/patches/ufs-a50s.py scion-kernel
+          python3 scion-a50s/patches/alone-apfs.py scion-kernel
+
+      - name: Cache theos toolchain and iPhoneOS16.5.sdk
+        id: theos-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.THEOS }}
+          key: theos-iOSToolchain-x86_64-iPhoneOS16.5-v1
+
+      - name: Fetch theos toolchain and iPhoneOS16.5.sdk
+        if: steps.theos-cache.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p "$THEOS/toolchain/linux/iphone" "$THEOS/sdks" /tmp/tc
+          curl -L --fail --retry 3 -s "$TOOLCHAIN_URL" | tar -xJ -C /tmp/tc
+          LD=$(find /tmp/tc -path '*/bin/ld' \( -type f -o -type l \) | head -1)
+          test -n "$LD"
+          rm -rf "$THEOS/toolchain/linux/iphone"
+          mv "$(dirname "$(dirname "$LD")")" "$THEOS/toolchain/linux/iphone"
+          git init -q sdks && git -C sdks remote add origin "$SDKS_REPO"
+          git -C sdks sparse-checkout set iPhoneOS16.5.sdk
+          git -C sdks fetch -q --depth 1 --filter=blob:none origin HEAD
+          git -C sdks checkout -q FETCH_HEAD
+          mv sdks/iPhoneOS16.5.sdk "$THEOS/sdks/"
+          rm -rf sdks /tmp/tc
+
+      - name: Cache xnu-deps sources
+        uses: actions/cache@v4
+        with:
+          path: |
+            scion-kernel/xnu-deps/AvailabilityVersions
+            scion-kernel/xnu-deps/libdispatch
+            scion-kernel/xnu-deps/libpthread
+            scion-kernel/xnu-deps/mm_bootstrap_cmds
+            scion-kernel/xnu-deps/tcsh
+            scion-kernel/xnu-deps/unifdef
+            scion-kernel/xnu-deps/MacOSX13.3.sdk
+          key: xnu-deps-src-v1
+
+      - name: Download & unpack Apple iOS 16.5 (20F66) IPSW into scion-kernel/sysimage
+        run: |
+          URL="${{ inputs.ipsw_url }}"
+          if [ -z "$URL" ]; then
+            URL=$(curl -sSf "https://api.ipsw.me/v4/ipsw/iPhone10,3/20F66" | jq -r .url)
+          fi
+          test -n "$URL" && [ "$URL" != "null" ]
+          echo "Downloading iOS 16.5 (20F66) IPSW..."
+          curl -L --fail --retry 3 -o /tmp/ios16.5.ipsw "$URL"
+          test "$(wc -c < /tmp/ios16.5.ipsw | tr -d ' ')" = "$IPSW_SIZE"
+          echo "$IPSW_SHA256  /tmp/ios16.5.ipsw" | sha256sum -c
+
+          (cd scion-kernel && sysimage/unpack.sh /tmp/ios16.5.ipsw)
+          rm -f /tmp/ios16.5.ipsw
+          df -h
+
+      - name: Configure a50s_defconfig, build XNU, loader (real iPhone10,3 identity), root.apfs & system.apfs
+        working-directory: scion-kernel
+        run: |
+          python3 tools/hakios-config.py defconfig a50s_defconfig
+          xnu/apply.sh
+          xnu-deps/setup.sh || { for f in xnu-deps/*.log; do echo "== $f"; tail -60 "$f"; done; exit 1; }
+          source ./xnu-env.sh
+          tools/make-kernel.sh -j"$(nproc)" > build-a50s.log 2>&1 || { tail -80 build-a50s.log; exit 1; }
+          tail -30 build-a50s.log
+
+          xnuloader/mkidentity.sh
+          xnuloader/build.sh
+
+          DRIVERS=softpipe GL=1 NO_AIR=1 REST=1 ALONE=1 RC=rc.launchd BT=0 WIFID=0 DEVICE=none ./userland/build.sh
+          rm -rf sysimage/rootfs sysimage/cryptex sysimage/cryptex-app sysimage/20F66__iPhone10,3_6
+          df -h
+
+      - name: Pack Phase 3 flashable boot image & stage artifacts
+        working-directory: scion-kernel
+        run: |
+          K=hakios-kernel
+          [ -f "$K" ] || K=xnu-src/xnu-8796.121.2/BUILD/obj/DEVELOPMENT_ARM64_BCM2837/mach.development.bcm2837
+          FD=$(find Mu-Silicium/Build -name SILICIUM_UEFI.fd | head -1)
+          test -f "$K" && test -f "$FD" && test -f xnuloader/loader.efi && test -f userland/root.apfs && test -f userland/system.apfs
+
+          BOOT_SECS="${{ inputs.boot_secs || '120' }}"
+          CPUS="${{ inputs.cpus || '7' }}"
+          CMDLINE="loader_return_after=$BOOT_SECS -v cpus=$CPUS bootcpu=0 system_apfs=ufs_darwin ufs_native=4 ufs_native_soc=exynos9810 ufs_native_step=5 ufs_native_ro=1 ufs_native_buffer=4096 ${{ inputs.extra_cmdline }}"
+          echo "Boot cmdline: $CMDLINE"
+
+          python3 xnuloader/mkpayload.py -o payload.bin \
+            loader.efi=xnuloader/loader.efi \
+            kernel="$K" \
+            ramdisk=userland/root.apfs \
+            --cmdline "$CMDLINE"
+
+          mkdir -p out-boot out-system
+          UEFI_TARGET=a50s UEFI_FD="$FD" python3 mkxnuimg.py -p payload.bin -o out-boot/xnu-a50s-phase3.img
+          cp -v "$K" xnuloader/loader.efi userland/root.apfs payload.bin "$FD" Mu-Silicium/BootShim/BootShim.bin out-boot/
+          mv -v userland/system.apfs out-system/system.apfs
+          (cd out-system && sha256sum system.apfs > SHA256SUMS)
+          (cd out-boot && sha256sum xnu-a50s-phase3.img > SHA256SUMS)
+          ls -lh out-boot/ out-system/
+          test "$(stat -c %s out-boot/xnu-a50s-phase3.img)" -le 57671680
+
+      - name: Upload Phase 3 build logs (always)
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: a50s-phase3-logs
+          path: |
+            scion-kernel/build-a50s.log
+            scion-kernel/xnu-deps/*.log
+            scion-kernel/sysimage/*.log
+          retention-days: 7
+
+      - name: Upload Phase 3 Boot Image (~30 MB)
+        uses: actions/upload-artifact@v4
+        with:
+          name: a50s-phase3-boot
+          path: scion-kernel/out-boot/
+          retention-days: 14
+
+      - name: Upload Phase 3 System Image (~2.5 GB system.apfs)
+        uses: actions/upload-artifact@v4
+        with:
+          name: a50s-phase3-system-apfs
+          path: scion-kernel/out-system/
+          retention-days: 14
