@@ -17,9 +17,13 @@
   Checked: 3 + 3 hits in the old loader.efi, 0 in the new one.
 
 ## Not done yet
-- Item 4 (GIC interrupt routing): **COMPLETE** (Run 19 `gic_test` SPI 56 on big core + Run 20 real `i2c_4` SPI `283` IRQ test passed with zero panics).
-- Item 5 Steps 1–2 (Read-only UFS probe & GPT enumeration): **COMPLETE** (`041bef6`, Run 22–25: PMU `+0x724`, UNIPRO `0x13510000`, `ufs_native=4 ufs_native_soc=exynos9810 ufs_native_step=5 ufs_native_ro=1 ufs_native_buffer=4096`; all 5 LUNs and 33 GPT partitions verified by XNU's own UFS driver alongside `cpus=7`, `4835 MB` RAM, and `mms_ts` multitouch).
-- Item 5 Step 3 (Standalone `root.apfs` + `init` as `/sbin/launchd` PID 1): **IN PROGRESS** (`patches/alone-apfs.py` + `ALONE=1` in workflow).
+None — **Phase 2 (Kernel Running on Galaxy A50s) is 100% COMPLETE.**
+- Item 1 (Touchscreen `mms_ts`): **COMPLETE** (Run 8–9).
+- Item 2 (SMP `cpus=7`): **COMPLETE** (Run 10 & Run 12).
+- Item 3 (`4835 MB` RAM): **COMPLETE** (Run 13–15).
+- Item 4 (GIC interrupt routing): **COMPLETE** (Run 19 `gic_test` SPI `56` on big core + Run 20 real `i2c_4` SPI `283` IRQ test).
+- Item 5 Steps 1–2 (Read-only UFS probe & GPT enumeration): **COMPLETE** (`041bef6`, Run 22–25: PMU `+0x724`, UNIPRO `0x13510000`, `ufs_native=4 ufs_native_soc=exynos9810 ufs_native_step=5 ufs_native_ro=1 ufs_native_buffer=4096`; all 5 LUNs and 33 GPT partitions verified by XNU's own UFS driver, `13 requests, 0 errors`).
+- Item 5 Step 3 (Standalone `root.apfs` + `init` as `/sbin/launchd` PID 1): **COMPLETE** (`b8bb277`, Run 26: APFS container mounted on `md0`, `/private/var` `ramfs` with `60 directories`, `=== 35 checks, 0 failed ===`, `/bin/child` forked & executed, `sleep 3600` stayed alive cleanly for `90` seconds with `7` CPUs, `4835 MB` RAM, multitouch, and zero panics).
 
 ## Build #13–#15 — More RAM (2026-12-16)
 - Run 13: added Bank 3 (`0x0880000000`, `2048 MB`); XNU booted cleanly above 4 GB.
