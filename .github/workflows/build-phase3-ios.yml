@@ -6,6 +6,7 @@ on:
       - phase3
     paths:
       - '.github/workflows/build-phase3-ios.yml'
+      - 'drivers/**'
       - 'patches/**'
       - 'soc/**'
       - 'configs/**'
