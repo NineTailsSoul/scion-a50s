@@ -176,6 +176,17 @@ def patch_mali(mali_c: pathlib.Path) -> None:
     )
 
 
+def patch_userland_build(build_sh: pathlib.Path) -> None:
+    # Keep libOSMesa.8.dylib (with panfrost, ~15 MB raw / ~6 MB compressed in root.apfs)
+    # inside root.apfs instead of moving >4 MB files to system.apfs (/usr/local/redwood),
+    # so boot-only builds deliver the updated Panfrost Mesa without rebuilding 2.5 GB system.apfs.
+    replace_exact(
+        build_sh,
+        "for f in $(cd root && find lib bin -type f -size +4M 2>/dev/null); do\n",
+        "for f in $(cd root && find lib bin -type f -size +25M 2>/dev/null); do\n",
+    )
+
+
 def main() -> int:
     if len(sys.argv) != 2:
         print(f"usage: {sys.argv[0]} <scion-kernel-dir>", file=sys.stderr)
@@ -184,10 +195,12 @@ def main() -> int:
     root = pathlib.Path(sys.argv[1])
     acpm_c = root / "drivers" / "soc" / "exynos" / "hakios.exynos_acpm.c"
     mali_c = root / "drivers" / "gpu" / "mali" / "hakios.mali.c"
+    build_sh = root / "userland" / "build.sh"
 
     patch_acpm(acpm_c)
     patch_mali(mali_c)
-    print(f"Patched {acpm_c} and {mali_c} for Exynos 9611 Mali-G72")
+    patch_userland_build(build_sh)
+    print(f"Patched {acpm_c}, {mali_c}, and {build_sh} for Exynos 9611 Mali-G72 + root.apfs Panfrost")
     return 0
 
 
