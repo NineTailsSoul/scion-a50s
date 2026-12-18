@@ -6,6 +6,7 @@ on:
       - phase3
     paths:
       - '.github/workflows/build-phase3-ios.yml'
+      - 'patches/**'
   workflow_dispatch:
     inputs:
       boot_secs:
@@ -24,6 +25,11 @@ on:
         description: "Optional custom URL for iPhone10,3,iPhone10,6_16.5_20F66_Restore.ipsw"
         required: false
         default: ""
+      build_system_apfs:
+        description: "Build & upload 2.5 GB system.apfs (false = boot image only)"
+        type: boolean
+        required: false
+        default: true
 
 env:
   OS_PROFILE: ios-16.5
@@ -198,11 +204,21 @@ jobs:
           rm -f /tmp/ios16.5.ipsw
           df -h
 
-      - name: Configure a50s_defconfig, build XNU, loader (real iPhone10,3 identity), root.apfs & system.apfs
+      - name: Decide whether to pack & upload 2.5 GB system.apfs
+        id: build-mode
+        run: |
+          if [ "${{ github.event_name }}" = "push" ] || [ "${{ inputs.build_system_apfs }}" = "false" ]; then
+            echo "pack_system=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "pack_system=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Configure a50s_defconfig, build XNU, loader (real iPhone10,3 identity), root.apfs & optional system.apfs
         working-directory: scion-kernel
         run: |
           python3 tools/hakios-config.py defconfig a50s_defconfig
           xnu/apply.sh
+          python3 ../scion-a50s/patches/page16k-extra-ram.py xnu-src/xnu-8796.121.2
           xnu-deps/setup.sh || { for f in xnu-deps/*.log; do echo "== $f"; tail -60 "$f"; done; exit 1; }
           source ./xnu-env.sh
           tools/make-kernel.sh -j"$(nproc)" > build-a50s.log 2>&1 || { tail -80 build-a50s.log; exit 1; }
@@ -211,6 +227,9 @@ jobs:
           xnuloader/mkidentity.sh
           xnuloader/build.sh
 
+          if [ "${{ steps.build-mode.outputs.pack_system }}" = "false" ]; then
+            rm -f sysimage/system.manifest
+          fi
           DRIVERS=softpipe GL=1 NO_AIR=1 REST=1 ALONE=1 RC=rc.launchd BT=0 WIFID=0 DEVICE=none ./userland/build.sh
           rm -rf sysimage/rootfs sysimage/cryptex sysimage/cryptex-app sysimage/20F66__iPhone10,3_6
           df -h
@@ -221,11 +240,11 @@ jobs:
           K=hakios-kernel
           [ -f "$K" ] || K=xnu-src/xnu-8796.121.2/BUILD/obj/DEVELOPMENT_ARM64_BCM2837/mach.development.bcm2837
           FD=$(find Mu-Silicium/Build -name SILICIUM_UEFI.fd | head -1)
-          test -f "$K" && test -f "$FD" && test -f xnuloader/loader.efi && test -f userland/root.apfs && test -f userland/system.apfs
+          test -f "$K" && test -f "$FD" && test -f xnuloader/loader.efi && test -f userland/root.apfs
 
           BOOT_SECS="${{ inputs.boot_secs || '120' }}"
           CPUS="${{ inputs.cpus || '7' }}"
-          CMDLINE="loader_return_after=$BOOT_SECS -v cpus=$CPUS bootcpu=0 system_apfs=ufs_darwin ufs_native=4 ufs_native_soc=exynos9810 ufs_native_step=5 ufs_native_ro=1 ufs_native_buffer=4096 ${{ inputs.extra_cmdline }}"
+          CMDLINE="loader_return_after=$BOOT_SECS epoch=$(date +%s) -v cpus=$CPUS bootcpu=0 system_apfs=ufs_darwin ufs_native=4 ufs_native_soc=exynos9810 ufs_native_step=5 ufs_native_ro=1 ufs_native_buffer=4096 ${{ inputs.extra_cmdline }}"
           echo "Boot cmdline: $CMDLINE"
 
           python3 xnuloader/mkpayload.py -o payload.bin \
@@ -237,9 +256,12 @@ jobs:
           mkdir -p out-boot out-system
           UEFI_TARGET=a50s UEFI_FD="$FD" python3 mkxnuimg.py -p payload.bin -o out-boot/xnu-a50s-phase3.img
           cp -v "$K" xnuloader/loader.efi userland/root.apfs payload.bin "$FD" Mu-Silicium/BootShim/BootShim.bin out-boot/
-          mv -v userland/system.apfs out-system/system.apfs
-          (cd out-system && sha256sum system.apfs > SHA256SUMS)
           (cd out-boot && sha256sum xnu-a50s-phase3.img > SHA256SUMS)
+          if [ "${{ steps.build-mode.outputs.pack_system }}" = "true" ]; then
+            test -f userland/system.apfs
+            mv -v userland/system.apfs out-system/system.apfs
+            (cd out-system && sha256sum system.apfs > SHA256SUMS)
+          fi
           ls -lh out-boot/ out-system/
           test "$(stat -c %s out-boot/xnu-a50s-phase3.img)" -le 57671680
 
@@ -262,6 +284,7 @@ jobs:
           retention-days: 14
 
       - name: Upload Phase 3 System Image (~2.5 GB system.apfs)
+        if: steps.build-mode.outputs.pack_system == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: a50s-phase3-system-apfs
