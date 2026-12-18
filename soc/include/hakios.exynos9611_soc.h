@@ -35,7 +35,26 @@
 #define EXYNOS_USB_DWC3_PA                    0x13200000UL
 #define EXYNOS_USB_PHY_PA                     0x131D0000UL
 
-/* GPU */
-#define EXYNOS_MALI_PA                        0x11500000UL
+/* ACPM (Always-On Power Processor) */
+#define EXYNOS_APM_MBOX_PA                    0x11900000UL /* D: a50s_live.dts acpm_ipc reg[0] */
+#define EXYNOS_APM_SRAM_PA                    0x02039000UL /* D: a50s_live.dts acpm_ipc reg[1] */
+#define EXYNOS_ACPM_SRAM_SIZE                 0x15000      /* D: a50s_live.dts acpm_ipc reg[1] size */
+#define EXYNOS_ACPM_SRAM_FIRST                0x3000       /* D: a50s_live.dts acpm_ipc dump-base 0x203c000 */
+#define EXYNOS_ACPM_INITDATA                  0x6F00       /* D: a50s_live.dts acpm_ipc initdata-base */
+#define EXYNOS_ACPM_FVMAP_OFFSET              0x6000       /* D: a50s_live.dts acpm fvmap_offset */
+#define EXYNOS_CMU_MIF_PA                     0UL          /* Guarded off until MIF scaling is added */
+
+/* GPU (Mali-G72 MP3) */
+#define EXYNOS_CMU_G3D_PA                     0x11430000UL /* S: universal9611 cmucal-sfr.c SFR_BLOCK(G3D) */
+#define EXYNOS_MALI_PA                        0x11500000UL /* D: a50s_live.dts mali@11500000 */
+#define EXYNOS_MALI_DTZPC_G3D                 0x11410204u  /* D: a50s_live.dts pd-g3d@11864060 need_smc */
+#define EXYNOS_MALI_PMU_CONFIG                0x4060       /* S: pmucal_local_exynos9610.h G3D_CONFIGURATION */
+#define EXYNOS_MALI_PMU_STATUS                0x4064       /* D: a50s_live.dts gpu_pmu_status_reg_offset */
+#define EXYNOS_MALI_PMU_G3D_OFF_9611          1            /* S: pmucal_{local,system}_exynos9610.h g3d_off */
+#define EXYNOS_MALI_CMU_PLL_CON0              0x120        /* S: cmucal-sfr.c PLL_CON0_PLL_G3D */
+#define EXYNOS_MALI_CMU_PLL_CON2              0x128        /* S: pmucal_local_exynos9610.h PLL_CON2_PLL_G3D */
+#define EXYNOS_MALI_CMU_MUX_BUSD              0x1004       /* S: cmucal-sfr.c CLK_CON_MUX_MUX_CLK_G3D_BUSD */
+#define EXYNOS_MALI_PMIC_B_CTRL               0x20         /* S: s2mpu09-regulator.h S2MPU09_PMIC_REG_B5CTRL */
+#define EXYNOS_MALI_PMIC_B_OUT                0x21         /* S: s2mpu09-regulator.h S2MPU09_PMIC_REG_B5OUT */
 
 #endif /* _SYS_HAKIOS_EXYNOS9611_SOC_H_ */

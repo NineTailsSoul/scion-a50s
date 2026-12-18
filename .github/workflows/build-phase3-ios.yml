@@ -7,6 +7,8 @@ on:
     paths:
       - '.github/workflows/build-phase3-ios.yml'
       - 'patches/**'
+      - 'soc/**'
+      - 'configs/**'
   workflow_dispatch:
     inputs:
       boot_secs:
@@ -151,6 +153,7 @@ jobs:
           python3 scion-a50s/patches/low-window-32bit.py scion-kernel
           python3 scion-a50s/patches/ufs-a50s.py scion-kernel
           python3 scion-a50s/patches/alone-apfs.py scion-kernel
+          python3 scion-a50s/patches/mali-exynos9611.py scion-kernel
 
       - name: Cache theos toolchain and iPhoneOS16.5.sdk
         id: theos-cache
@@ -230,7 +233,7 @@ jobs:
           if [ "${{ steps.build-mode.outputs.pack_system }}" = "false" ]; then
             rm -f sysimage/system.manifest
           fi
-          DRIVERS=softpipe GL=1 NO_AIR=1 REST=1 ALONE=1 RC=rc.launchd BT=0 WIFID=0 DEVICE=none ./userland/build.sh
+          DRIVERS=softpipe,panfrost GL=1 NO_AIR=1 REST=1 ALONE=1 RC=rc.launchd BT=0 WIFID=0 DEVICE=none ./userland/build.sh
           rm -rf sysimage/rootfs sysimage/cryptex sysimage/cryptex-app sysimage/20F66__iPhone10,3_6
           df -h
 
