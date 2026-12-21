@@ -77,6 +77,70 @@ def patch_acpm(acpm_c: pathlib.Path) -> None:
         "\tif (CMU_MIF_PA == 0 || (cmu_mif == 0 && (cmu_mif = ml_io_map(CMU_MIF_PA, 0x1000)) == 0)) {\n",
     )
 
+    # 3. Log ACPM channel setup via loader_log_line in hakios_exynos_dvfs_start()
+    #    and abort immediately on first DVFS timeout instead of hammering APM.
+    replace_exact(
+        acpm_c,
+        (
+            "void hakios_exynos_dvfs_start(void);\n"
+            "void\n"
+            "hakios_exynos_dvfs_start(void)\n"
+        ),
+        (
+            "static int\n"
+            "dvfs_say(const char *fmt, ...)\n"
+            "{\n"
+            "\tva_list ap;\n"
+            "\tchar buf[256];\n"
+            "\tva_start(ap, fmt);\n"
+            "\tvsnprintf(buf, sizeof(buf), fmt, ap);\n"
+            "\tva_end(ap);\n"
+            "\tprintf(\"%s\", buf);\n"
+            "\tloader_log_line(buf);\n"
+            "\treturn 0;\n"
+            "}\n"
+            "\n"
+            "void hakios_exynos_dvfs_start(void);\n"
+            "void\n"
+            "hakios_exynos_dvfs_start(void)\n"
+        ),
+    )
+    replace_exact(
+        acpm_c,
+        (
+            "\t\tif (!hakios_acpm_init(printf)) {\n"
+            "\t\t\tprintf(\"dvfs: no ACPM: %s left as they are\\n\", doms[i].name);\n"
+            "\t\t\treturn;\n"
+            "\t\t}\n"
+            "\t\theld = doms[i].index == 3 ? ceil_big(want, ceil_why(&(struct ceil_in){ .guard = 0 })) : want;\n"
+            "\t\te1 = hakios_acpm_dvfs_get(doms[i].index, &before);\n"
+            "\t\te2 = hakios_acpm_dvfs_set(doms[i].index, held);\n"
+            "\t\te3 = hakios_acpm_dvfs_get(doms[i].index, &after);\n"
+            "\t\tsnprintf(line, sizeof(line), \"dvfs: %s: %u kHz (%d) -> asked %u kHz (%d) -> now %u kHz (%d)%s\\n\", doms[i].name, before,\n"
+            "\t\t    e1, held, e2, after, e3, held < want ? \"; cpufreq_big= held at 1794 MHz: needs ocp_guard=4 (docs/ios27/OCP.md)\" : \"\");\n"
+            "\t\tprintf(\"%s\", line);\n"
+            "\t\tloader_log_line(line);\n"
+        ),
+        (
+            "\t\tif (!hakios_acpm_init(dvfs_say)) {\n"
+            "\t\t\tdvfs_say(\"dvfs: no ACPM: %s left as they are\\n\", doms[i].name);\n"
+            "\t\t\treturn;\n"
+            "\t\t}\n"
+            "\t\theld = doms[i].index == 3 ? ceil_big(want, ceil_why(&(struct ceil_in){ .guard = 0 })) : want;\n"
+            "\t\te1 = hakios_acpm_dvfs_get(doms[i].index, &before);\n"
+            "\t\tif (e1 != 0) {\n"
+            "\t\t\tdvfs_say(\"dvfs: %s: get failed (%d); aborting DVFS to protect ACPM\\n\", doms[i].name, e1);\n"
+            "\t\t\treturn;\n"
+            "\t\t}\n"
+            "\t\te2 = hakios_acpm_dvfs_set(doms[i].index, held);\n"
+            "\t\te3 = hakios_acpm_dvfs_get(doms[i].index, &after);\n"
+            "\t\tsnprintf(line, sizeof(line), \"dvfs: %s: %u kHz (%d) -> asked %u kHz (%d) -> now %u kHz (%d)%s\\n\", doms[i].name, before,\n"
+            "\t\t    e1, held, e2, after, e3, held < want ? \"; cpufreq_big= held at 1794 MHz: needs ocp_guard=4 (docs/ios27/OCP.md)\" : \"\");\n"
+            "\t\tprintf(\"%s\", line);\n"
+            "\t\tloader_log_line(line);\n"
+        ),
+    )
+
 
 def patch_mali(mali_c: pathlib.Path) -> None:
     # 1. Parameterize PMU G3D configuration/status offsets + g3d_off low-power table.

@@ -19,8 +19,16 @@
 #define EXYNOS_WDT_CL1_PA                     0x10060000UL
 
 /* Display */
-#define EXYNOS_DECON_PA                       0x148B0000UL
-#define EXYNOS_DSIM0_PA                       0x148E0000UL
+#define EXYNOS_DECON_PA                       0x148B0000UL /* D: a50s_live.dts decon_f@0x148B0000 */
+#define EXYNOS_DPP_PA                         0x14880000UL /* D: a50s_live.dts dpp_0 reg[2] */
+#define EXYNOS_DPU_DMA_PA                     0x14890000UL /* D: a50s_live.dts dpp_2 reg[1] 0x14891000 */
+#define EXYNOS_DSIM0_PA                       0x148E0000UL /* D: a50s_live.dts dsim_0@0x148E0000 */
+#define EXYNOS_DPU_FB_PA                      0xCA000000ULL /* D: HARDWARE_MAP.md bootloaderfb */
+#define EXYNOS_DPU_FB_WIDTH                   1080u
+#define EXYNOS_DPU_FB_HEIGHT                  2340u
+#define EXYNOS_DPU_SCAN_PA                    0xC1000000ULL /* Clean Bank 1 RAM (seclog_mem ends 0xC0080000) */
+#define EXYNOS_DPU_SCAN_END                   0xC4000000ULL /* 48 MB for fb_flip buffers */
+#define EXYNOS_DPU_POOL_BASE                  0xC4000000ULL /* 4x 12 MB slots -> 0xC7000000 (< 0xCA000000) */
 
 /* Storage (UFS 2.1) */
 #define EXYNOS_UFS_HCI_PA                     0x13520000UL /* D: a50s_live.dts ufs reg[0], /proc/iomem */
