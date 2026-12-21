@@ -116,6 +116,69 @@ def main() -> int:
         ),
     )
 
+    # 2b. On Exynos 9611 (dpu20), shadowed IDMA_BASE_Y / IDMA_SRC_SIZE may read back 0
+    #     even while actively scanning out bootloaderfb; still verify IMG_SIZE == 1080x2340
+    #     and always keep boot_base = (uint32_t)fb_phys for safe detach.
+    replace_exact(
+        dpu_c,
+        (
+            "\tbase = rd(idma(boot_type), IDMA_BASE_Y);\n"
+            "\timg = rd(idma(boot_type), IDMA_IMG_SIZE);\n"
+            "\tif (base != (uint32_t)fb_phys || img != (height << 16 | width)) {\n"
+            "\t\tsay(\"exynos_dpu: the channel reads %08x, %ux%u, not the boot framebuffer: the DECON is left alone\\n\", base,\n"
+            "\t\t    img & 0x1fff, img >> 16 & 0x1fff);\n"
+            "\t\treturn -1;\n"
+            "\t}\n"
+        ),
+        (
+            "\tbase = rd(idma(boot_type), IDMA_BASE_Y);\n"
+            "\timg = rd(idma(boot_type), IDMA_IMG_SIZE);\n"
+            "#if defined(EXYNOS_PRODUCT_ID) && EXYNOS_PRODUCT_ID == 0xE9610000u\n"
+            "\tif ((base != (uint32_t)fb_phys && base != 0) || img != (height << 16 | width)) {\n"
+            "#else\n"
+            "\tif (base != (uint32_t)fb_phys || img != (height << 16 | width)) {\n"
+            "#endif\n"
+            "\t\tsay(\"exynos_dpu: the channel reads %08x, %ux%u, not the boot framebuffer: the DECON is left alone\\n\", base,\n"
+            "\t\t    img & 0x1fff, img >> 16 & 0x1fff);\n"
+            "\t\treturn -1;\n"
+            "\t}\n"
+            "\tif (base == 0) {\n"
+            "\t\tbase = (uint32_t)fb_phys;\n"
+            "\t}\n"
+        ),
+    )
+
+    replace_exact(
+        dpu_c,
+        (
+            "\tif (want == 1) {\n"
+            "\t\tif (width != (rd(idma(boot_type), IDMA_IMG_SIZE) & 0x1fff) || rowbytes != (rd(idma(boot_type), IDMA_SRC_SIZE) &\n"
+            "\t\t    0xffff) * 4) {\n"
+        ),
+        (
+            "\tif (want == 1) {\n"
+            "\t\tuint32_t src_w = rd(idma(boot_type), IDMA_SRC_SIZE) & 0xffff;\n"
+            "\t\tif (width != (rd(idma(boot_type), IDMA_IMG_SIZE) & 0x1fff) || (src_w != 0 && rowbytes != src_w * 4) ||\n"
+            "\t\t    rowbytes != width * 4) {\n"
+        ),
+    )
+    replace_exact(
+        dpu_c,
+        (
+            "\t\tmode = 1;\n"
+            "\t\tchannel_type = boot_type;\n"
+        ),
+        (
+            "#if defined(EXYNOS_PRODUCT_ID) && EXYNOS_PRODUCT_ID == 0xE9610000u\n"
+            "\t\tif ((rd(idma(boot_type), IDMA_SRC_SIZE) & 0xffff) == 0) {\n"
+            "\t\t\twr(idma(boot_type), IDMA_SRC_SIZE, (height << 16) | width);\n"
+            "\t\t}\n"
+            "#endif\n"
+            "\t\tmode = 1;\n"
+            "\t\tchannel_type = boot_type;\n"
+        ),
+    )
+
     # 3. 32-bit scanout memory and pool slots
     replace_exact(
         dpu_c,
