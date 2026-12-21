@@ -9,3 +9,8 @@ driver EXYNOS9611_CPUFREQ
 	requires EXYNOS_ACPM
 	default n
 	help Galaxy A50s direct CPUCL0/1 PLL + S2MPU09 BUCK2/3 unlock (cpufreq_pll=1)
+
+driver A50S_PROBES
+	file bsd/dev/hakios.a50s_probes.c
+	default n
+	help Galaxy A50s read-only probes for RT5665 codec and SCSC WLBT (a50s_probes=1)
