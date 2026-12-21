@@ -1,0 +1,5 @@
+driver SM5713
+	file bsd/dev/hakios.sm5713.c
+	requires BATTERY
+	default n
+	help Galaxy A50s SM5713 fuelgauge and charger over i2c_1 (sm5713=1)

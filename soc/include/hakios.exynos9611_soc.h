@@ -10,7 +10,11 @@
 #define EXYNOS_CHIPID_PA                      0x10000000UL
 #define EXYNOS_PRODUCT_ID                     0xE9610000u
 #define EXYNOS_GPIO_ALIVE_PA                  0x11850000UL
+#define EXYNOS_KEYS_BANK_GPA0                 0x000
+#define EXYNOS_KEYS_BANK_GPA1                 0x040        /* D: a50s.c GPA1 (+0x40): key-volup(5), key-voldown(6), key-power(7) */
+#define EXYNOS_KEYS_BANK_GPA2                 0x080
 #define EXYNOS_PMU_PA                         0x11860000UL
+#define EXYNOS_POWEROFF_PMU_PS_HOLD_CONTROL   0x330C       /* S: universal9611 exynos-reboot.c PS_HOLD_CONTROL */
 
 /* Interrupts & Watchdogs */
 #define EXYNOS_GIC_DIST_PA                    0x12301000UL
