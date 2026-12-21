@@ -44,8 +44,24 @@
 #define EXYNOS_UFS_EXY_SYSREG_COH_BITS        0x300u       /* D: a50s_live.dts ufs-dma-coherency mask/val 0x300 */
 
 /* USB */
-#define EXYNOS_USB_DWC3_PA                    0x13200000UL
+#define EXYNOS_USB_DWC3_PA                    0x13200000UL /* D: a50s_live.dts usb@13200000 */
+#define EXYNOS_USB_CON_PA                     0x131D0000UL /* D: a50s_live.dts phy@131D0000 */
 #define EXYNOS_USB_PHY_PA                     0x131D0000UL
+#define EXYNOS_USB_PMU_USB_PHY                0x704u       /* D: a50s_live.dts phy pmu_offset 0x704 (mask 0x3) */
+#define EXYNOS_USB_PMU_USB_DP_PHY             0x704u
+#define EXYNOS_CMU_TOP_PA                     0x12100000UL /* S: universal9611 cmucal-sfr.c TOP */
+#define EXYNOS_CMU_FSYS0_PA                   0x13030000UL /* S: universal9611 cmucal-sfr.c USB */
+#define EXYNOS_USB_TOP_MUX_USB30DRD           0x108Cu      /* S: cmucal-sfr.c CLK_CON_MUX_MUX_CLKCMU_USB_USB30DRD */
+#define EXYNOS_USB_TOP_DIV_USB30DRD           0x1894u      /* S: cmucal-sfr.c CLK_CON_DIV_CLKCMU_USB_USB30DRD */
+#define EXYNOS_USB_TOP_GATE_USB30DRD          0x2098u      /* S: cmucal-sfr.c CLK_CON_GAT_GATE_CLKCMU_USB_USB30DRD */
+#define EXYNOS_USB_FSYS0_USER_MUX             0x0140u      /* S: cmucal-sfr.c PLL_CON0_MUX_CLKCMU_USB_USB30DRD_USER */
+#define EXYNOS_USB_FSYS0_REFCLK_GATE          0x2044u      /* S: cmucal-sfr.c USB30DRD_IPCLKPORT_USB30DRD_REF_CLK */
+#define EXYNOS_USB_FSYS0_QCH_CTRL             0x3028u      /* S: cmucal-sfr.c QCH_CON_USB30DRD_QCH_USB30 */
+#define EXYNOS_USB_FSYS0_QCH_LINK             0x302Cu      /* S: cmucal-sfr.c QCH_CON_USB30DRD_QCH_USBPHY_20CTRL */
+#define EXYNOS_USB_FSYS0_QCH_DPPHY            0x3030u      /* S: cmucal-sfr.c QCH_CON_USB30DRD_QCH_USBPHY_30CTRL_0 */
+#define EXYNOS_USB_FSYS0_QCH_PCS              0x3034u      /* S: cmucal-sfr.c QCH_CON_USB30DRD_QCH_USBPHY_30CTRL_1 */
+#define EXYNOS_USB_ANDROID_TOP_MUX            1u           /* S: cmucal-vclklut.c spl_clk_usb_usb30drd */
+#define EXYNOS_USB_ANDROID_TOP_DIV            7u           /* S: cmucal-vclklut.c spl_clk_usb_usb30drd */
 
 /* ACPM (Always-On Power Processor) */
 #define EXYNOS_APM_MBOX_PA                    0x11900000UL /* D: a50s_live.dts acpm_ipc reg[0] */

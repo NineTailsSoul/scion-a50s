@@ -139,6 +139,31 @@ def patch_sm5713_hooks(root: pathlib.Path) -> None:
     )
 
 
+def patch_exynos_usb(usb_c: pathlib.Path) -> None:
+    replace_exact(
+        usb_c,
+        "#define PMU_ISOL_BIT            (1u << 0)\n",
+        (
+            "#if defined(EXYNOS_PRODUCT_ID) && EXYNOS_PRODUCT_ID == 0xE9610000u\n"
+            "#define PMU_ISOL_BIT            0x3u\n"
+            "#else\n"
+            "#define PMU_ISOL_BIT            (1u << 0)\n"
+            "#endif\n"
+        ),
+    )
+    replace_exact(
+        usb_c,
+        "static void\nsay_ldos(usb_glue_say_t say)\n{\n",
+        (
+            "static void\nsay_ldos(usb_glue_say_t say)\n{\n"
+            "#if defined(EXYNOS_PRODUCT_ID) && EXYNOS_PRODUCT_ID == 0xE9610000u\n"
+            "\t(void)say;\n"
+            "\treturn;\n"
+            "#endif\n"
+        ),
+    )
+
+
 def main() -> int:
     if len(sys.argv) != 2:
         print(f"usage: {sys.argv[0]} <scion-kernel-dir>", file=sys.stderr)
@@ -147,7 +172,8 @@ def main() -> int:
     root = pathlib.Path(sys.argv[1])
     patch_exynos_keys(root / "drivers" / "input" / "hakios.exynos_keys.c")
     patch_sm5713_hooks(root)
-    print(f"Patched {root} for A50s Part 2 drivers (keys + SM5713)")
+    patch_exynos_usb(root / "drivers" / "usb" / "hakios.exynos_usb.c")
+    print(f"Patched {root} for A50s Part 2 drivers (keys + SM5713 + USB)")
     return 0
 
 
