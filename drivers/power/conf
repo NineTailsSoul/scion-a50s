@@ -3,3 +3,9 @@ driver SM5713
 	requires BATTERY
 	default n
 	help Galaxy A50s SM5713 fuelgauge and charger over i2c_1 (sm5713=1)
+
+driver EXYNOS9611_CPUFREQ
+	file bsd/dev/hakios.exynos9611_cpufreq.c
+	requires EXYNOS_ACPM
+	default n
+	help Galaxy A50s direct CPUCL0/1 PLL + S2MPU09 BUCK2/3 unlock (cpufreq_pll=1)

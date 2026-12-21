@@ -113,12 +113,12 @@ def patch_sm5713_hooks(root: pathlib.Path) -> None:
     replace_exact(
         input_c,
         "extern void hakios_mms_ts_init(void);\n",
-        "extern void hakios_mms_ts_init(void);\nextern void hakios_sm5713_init(void);\n",
+        "extern void hakios_mms_ts_init(void);\nextern void hakios_sm5713_init(void);\nextern void hakios_exynos9611_cpufreq_init(void);\n",
     )
     replace_exact(
         input_c,
         "\thakios_mms_ts_init();\n",
-        "\thakios_mms_ts_init();\n\thakios_sm5713_init();\n",
+        "\thakios_mms_ts_init();\n\thakios_sm5713_init();\n\thakios_exynos9611_cpufreq_init();\n",
     )
 
     stubs_c = root / "drivers" / "core" / "hakios.stubs.c"
@@ -131,6 +131,9 @@ def patch_sm5713_hooks(root: pathlib.Path) -> None:
             "#endif\n\n"
             "#ifndef HAKIOS_SM5713\n"
             "void hakios_sm5713_init(void) {}\n"
+            "#endif\n\n"
+            "#ifndef HAKIOS_EXYNOS9611_CPUFREQ\n"
+            "void hakios_exynos9611_cpufreq_init(void) {}\n"
             "#endif\n"
         ),
     )
