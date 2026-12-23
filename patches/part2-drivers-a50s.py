@@ -118,6 +118,7 @@ def patch_sm5713_hooks(root: pathlib.Path) -> None:
             "extern void hakios_sm5713_init(void);\n"
             "extern void hakios_exynos9611_cpufreq_init(void);\n"
             "extern void hakios_a50s_probes_init(void);\n"
+            "extern void hakios_a50s_audio_init(void);\n"
         ),
     )
     replace_exact(
@@ -128,6 +129,7 @@ def patch_sm5713_hooks(root: pathlib.Path) -> None:
             "\thakios_sm5713_init();\n"
             "\thakios_exynos9611_cpufreq_init();\n"
             "\thakios_a50s_probes_init();\n"
+            "\thakios_a50s_audio_init();\n"
         ),
     )
 
@@ -147,6 +149,9 @@ def patch_sm5713_hooks(root: pathlib.Path) -> None:
             "#endif\n\n"
             "#ifndef HAKIOS_A50S_PROBES\n"
             "void hakios_a50s_probes_init(void) {}\n"
+            "#endif\n\n"
+            "#ifndef HAKIOS_A50S_AUDIO\n"
+            "void hakios_a50s_audio_init(void) {}\n"
             "#endif\n"
         ),
     )

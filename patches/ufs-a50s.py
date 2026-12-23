@@ -42,7 +42,7 @@ def patch_ufshc(root: Path) -> None:
         "\t\t\t\thc_soc_own.carve_wc = 0;\n"
         "\t\t\t\thc_soc_own.dma_lo = 0;\n"
         "\t\t\t\thc_soc_own.dma_hi = 0;\n"
-        "\t\t\t\thc_soc_own.read_only = true;\n"
+        "\t\t\t\thc_soc_own.read_only = false;\n"
         "\t\t\t}"
     )
     if old_adopt not in text:
@@ -231,10 +231,133 @@ def patch_ufshc(root: Path) -> None:
     print(f"Patched {p} for A50s read-only UFS probe + 4KB MBR/GPT layout check")
 
 
+def patch_ufs_darwin_data(root: Path) -> None:
+    p = root / "drivers" / "storage" / "ufs" / "hakios.ufs.c"
+    text = p.read_text(encoding="utf-8")
+
+    # 1. Double-check ufs_write_first lower bound in ufs_own_write() when data volume is active
+    old_ow = (
+        "\tif (offset > size || len > size - offset) {\n"
+        "\t\tufs_write_refused++;\n"
+        "\t\treturn EROFS;\n"
+        "\t}"
+    )
+    new_ow = (
+        "\tif (offset > size || len > size - offset ||\n"
+        "\t    (ufs_write_part >= 0 && part == (uint32_t)ufs_write_part && offset < ufs_write_first * 4096)) {\n"
+        "\t\tufs_write_refused++;\n"
+        "\t\treturn EROFS;\n"
+        "\t}"
+    )
+    if old_ow not in text:
+        raise SystemExit("ufs-a50s: ufs_own_write bounds block not found")
+    text = text.replace(old_ow, new_ow, 1)
+
+    # 2. Allow ufs_data_flush() in own mode (ufs_native=4)
+    old_flush = "\tif (ufs_nufs_on) {"
+    new_flush = "\tif (ufs_own || ufs_nufs_on) {"
+    if old_flush not in text:
+        raise SystemExit("ufs-a50s: ufs_data_flush block not found")
+    text = text.replace(old_flush, new_flush, 1)
+
+    # 3. Route ufs_data_io() writes through ufs_own_write() in own mode
+    old_dio1 = (
+        "\tif (offset % 4096 == 0 && len % 4096 == 0) {\n"
+        "\t\terror = ufs_write(ufs_data_op(), (uint32_t)ufs_write_part, base + offset, p, len);\n"
+        "\t\tlck_mtx_unlock(&ufs_data_mtx);\n"
+        "\t\treturn error;\n"
+        "\t}"
+    )
+    new_dio1 = (
+        "\tif (offset % 4096 == 0 && len % 4096 == 0) {\n"
+        "\t\terror = ufs_own ? ufs_own_write((uint32_t)ufs_write_part, base + offset, p, len) :\n"
+        "\t\t    ufs_write(ufs_data_op(), (uint32_t)ufs_write_part, base + offset, p, len);\n"
+        "\t\tlck_mtx_unlock(&ufs_data_mtx);\n"
+        "\t\treturn error;\n"
+        "\t}"
+    )
+    if old_dio1 not in text:
+        raise SystemExit("ufs-a50s: ufs_data_io aligned write block not found")
+    text = text.replace(old_dio1, new_dio1, 1)
+
+    old_dio2 = (
+        "\t\t\terror = ufs_write(ufs_data_op(), (uint32_t)ufs_write_part, base + first, bounce, span);"
+    )
+    new_dio2 = (
+        "\t\t\terror = ufs_own ? ufs_own_write((uint32_t)ufs_write_part, base + first, bounce, span) :\n"
+        "\t\t\t    ufs_write(ufs_data_op(), (uint32_t)ufs_write_part, base + first, bounce, span);"
+    )
+    if old_dio2 not in text:
+        raise SystemExit("ufs-a50s: ufs_data_io bounce write block not found")
+    text = text.replace(old_dio2, new_dio2, 1)
+
+    # 4. In ufs_own_init(), fence A50s darwin writes strictly past system.apfs (block 786432 = 3 GiB)
+    #    and expose /dev/ufs_darwin_data for var_hfs=ufs_darwin_data
+    old_win = (
+        "\t\tif (why == NULL && ufshc_open_window(ufs_lun[part], ufs_page->part[part].start_lba, ufs_page->part[part].blocks) != 0) {\n"
+        "\t\t\twhy = \"the controller's driver would not open the window\";\n"
+        "\t\t}\n"
+        "\t\tif (why != NULL) {\n"
+        "\t\t\tprintf(\"ufs: own: ufs_native_write=%s REFUSED: %s; nothing takes writes\\n\", wname, why);\n"
+        "\t\t} else {\n"
+        "\t\t\tufs_own_write_part = (int)part;\n"
+        "\t\t\tprintf(\"ufs: own: /dev/rufs_%s takes writes (whole blocks, LUN %u blocks %llu..%llu); everything else of the \"\n"
+        "\t\t\t    \"storage is read only\\n\", wname, ufs_lun[part], ufs_page->part[part].start_lba,\n"
+        "\t\t\t    ufs_page->part[part].start_lba + ufs_page->part[part].blocks - 1);\n"
+        "\t\t}"
+    )
+    new_win = (
+        "\t\tuint64_t a50s_first = 0;\n"
+        "\t\tbool a50s_darwin_data = (why == NULL && ufs_name_is(wname, \"darwin\") &&\n"
+        "\t\t    ufs_page->part[part].blocks >= 2000000ULL);\n"
+        "\t\tif (a50s_darwin_data) {\n"
+        "\t\t\ta50s_first = 786432ULL; /* 3 GiB: safely past 2.46 GiB system.apfs (645054 blocks) */\n"
+        "\t\t}\n"
+        "\t\tif (why == NULL && ufshc_open_window(ufs_lun[part],\n"
+        "\t\t    ufs_page->part[part].start_lba + a50s_first,\n"
+        "\t\t    ufs_page->part[part].blocks - a50s_first) != 0) {\n"
+        "\t\t\twhy = \"the controller's driver would not open the window\";\n"
+        "\t\t}\n"
+        "\t\tif (why != NULL) {\n"
+        "\t\t\tprintf(\"ufs: own: ufs_native_write=%s REFUSED: %s; nothing takes writes\\n\", wname, why);\n"
+        "\t\t} else {\n"
+        "\t\t\tufs_own_write_part = (int)part;\n"
+        "\t\t\tif (a50s_darwin_data) {\n"
+        "\t\t\t\tufs_write_part = (int)part;\n"
+        "\t\t\t\tufs_write_first = a50s_first;\n"
+        "\t\t\t\tif (devfs_make_node(makedev(ufs_bmajor, UFS_DATA_MINOR), DEVFS_BLOCK,\n"
+        "\t\t\t\t    UID_ROOT, GID_OPERATOR, 0640, \"ufs_darwin_data\") != NULL) {\n"
+        "\t\t\t\t\tprintf(\"ufs: own: /dev/ufs_darwin_data ready (%llu MB, LUN %u blocks %llu..%llu; \"\n"
+        "\t\t\t\t\t    \"system.apfs blocks 0..%llu hardware read-only)\\n\",\n"
+        "\t\t\t\t\t    (ufs_page->part[part].blocks - a50s_first) * 4096ULL >> 20,\n"
+        "\t\t\t\t\t    ufs_lun[part],\n"
+        "\t\t\t\t\t    ufs_page->part[part].start_lba + a50s_first,\n"
+        "\t\t\t\t\t    ufs_page->part[part].start_lba + ufs_page->part[part].blocks - 1,\n"
+        "\t\t\t\t\t    a50s_first - 1);\n"
+        "\t\t\t\t} else {\n"
+        "\t\t\t\t\tprintf(\"ufs: own: FAILED to create /dev/ufs_darwin_data\\n\");\n"
+        "\t\t\t\t}\n"
+        "\t\t\t} else {\n"
+        "\t\t\t\tprintf(\"ufs: own: /dev/rufs_%s takes writes (whole blocks, LUN %u blocks %llu..%llu); everything else of the \"\n"
+        "\t\t\t\t    \"storage is read only\\n\", wname, ufs_lun[part], ufs_page->part[part].start_lba,\n"
+        "\t\t\t\t    ufs_page->part[part].start_lba + ufs_page->part[part].blocks - 1);\n"
+        "\t\t\t}\n"
+        "\t\t}"
+    )
+    if old_win not in text:
+        raise SystemExit("ufs-a50s: ufs_own_init write window block not found")
+    text = text.replace(old_win, new_win, 1)
+
+    p.write_text(text, encoding="utf-8")
+    print(f"Patched {p} for A50s fenced /dev/ufs_darwin_data (block 786432+)")
+
+
 def main() -> None:
     if len(sys.argv) != 2:
         raise SystemExit(f"usage: {sys.argv[0]} <scion-kernel-dir>")
-    patch_ufshc(Path(sys.argv[1]))
+    root = Path(sys.argv[1])
+    patch_ufshc(root)
+    patch_ufs_darwin_data(root)
 
 
 if __name__ == "__main__":

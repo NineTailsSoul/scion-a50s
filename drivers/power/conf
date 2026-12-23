@@ -14,3 +14,8 @@ driver A50S_PROBES
 	file bsd/dev/hakios.a50s_probes.c
 	default n
 	help Galaxy A50s read-only probes for RT5665 codec and SCSC WLBT (a50s_probes=1)
+
+driver A50S_AUDIO
+	file bsd/dev/hakios.a50s_audio.c
+	default n
+	help Galaxy A50s ABOX + RT5665 + RT5510 audio bring-up (a50s_audio=1/2)

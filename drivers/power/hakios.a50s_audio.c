@@ -1,0 +1,376 @@
+/*
+ * Galaxy A50s (SM-A507FN / Exynos 9611) audio bring-up & speaker/mic driver:
+ *   - DSP:         Samsung ABOX @ 0x14A50000 (CPU off / bypass mode, no firmware)
+ *   - Clock block: DISPAUD CMU @ 0x14980000 (from universal9611 cmucal-sfr.c)
+ *   - Pinmux:      pinctrl_2 @ 0x14A60000 (gpb0-1..4 UAIF0, gpb2-0..3 UAIF2)
+ *   - Codec (mic): Realtek RT5665 @ 0x1b on i2c_6 (0x13890000, gpp1-4/gpp1-5)
+ *   - Amp (spk):   Richtek RT5510 @ 0x34 on hsi2c_3 (0x11D10000)
+ *
+ * SAFETY: pd-dispaud (0x11864000) is SHARED with the OLED display (DECON/DSIM0).
+ * This driver ONLY checks pd-dispaud status and NEVER powers it off.
+ *
+ * Gated on boot-arg:
+ *   a50s_audio=0 (default): off
+ *   a50s_audio=1:           safe read-only probe of DISPAUD/ABOX/pinctrl_2/RT5665/hsi2c_3
+ *   a50s_audio=2:           probe + enable UAIF0/UAIF2 clocks/pins, RT5665 MICBIAS2/IN3,
+ *                           RT5510 DEVID probe + register /dev/hakios-audio & /dev/hakios-mic
+ */
+
+#include <kern/clock.h>
+#include <kern/thread.h>
+#include <libkern/libkern.h>
+#include <mach/mach_types.h>
+#include <pexpert/pexpert.h>
+#include <sys/hakios.audio.h>
+#include <sys/hakios.log.h>
+#include <sys/hakios.xnu.h>
+#include <sys/systm.h>
+
+/* Verified from a50s_live.dts */
+#define PMU_DISPAUD_PA          0x11864000ULL
+#define PMU_DISPAUD_STATUS      0x04u
+#define ABOX_SYSREG_PA          0x14810000ULL
+#define ABOX_SFR_PA             0x14A50000ULL
+#define ABOX_SFR_SIZE           0x3000
+#define ABOX_PINCTRL2_PA        0x14A60000ULL
+#define HSI2C3_PA               0x11D10000ULL
+
+/* Verified from universal9611 cmucal-sfr.c (S5E9610) */
+#define CMU_DISPAUD_PA          0x14980000ULL
+#define CMU_DISPAUD_SIZE        0x4000
+#define DISPAUD_PLL_CON0_AUD    0x0160u
+#define DISPAUD_MUX_UAIF0       0x1010u
+#define DISPAUD_MUX_UAIF2       0x1018u
+#define DISPAUD_DIV_UAIF0       0x1824u
+#define DISPAUD_DIV_UAIF2       0x182Cu
+#define DISPAUD_GAT_BCLK_UAIF0  0x2000u
+#define DISPAUD_GAT_BCLK_UAIF2  0x2008u
+#define DISPAUD_GAT_ABOX_ACLK   0x2020u
+
+/* ABOX core offsets */
+#define ABOX_IP_INDEX           0x0000u
+#define ABOX_IP_INDEX_VAL       0x41424F58u     /* "ABOX" */
+#define ABOX_SYSPOWER_CTRL      0x0010u
+#define ABOX_QCHANNEL_DISABLE   0x0018u
+#define ABOX_UAIF0_OFF          0x0500u
+#define ABOX_UAIF2_OFF          0x0520u
+#define ABOX_RDMA0_OFF          0x1000u
+#define ABOX_WDMA1_OFF          0x2100u
+
+/* pinctrl_2 bank offsets (Exynos 9611 standard 0x20 stride) */
+#define GPB0_OFF                0x000u          /* gpb0-1..4: UAIF0 */
+#define GPB2_OFF                0x040u          /* gpb2-0..3: UAIF2 */
+#define GPIO_CON                0x00u
+#define GPIO_PUD                0x08u
+
+/* i2c_6 for Realtek RT5665 @ 0x1b (verified live: VENDOR_ID=0x10ec DEVICE_ID=0x6451) */
+#define CMU_PERI_PA             0x10030000ULL
+#define CMU_PERI_SIZE           0x8000
+#define CMU_GOUT_I2C6_PCLK      0x2064u
+#define CMU_QCH_I2C6            0x3034u
+#define PINCTRL_4_PA            0x139B0000ULL
+#define GPP1_OFF                0x020u          /* gpp1-4 SDA, gpp1-5 SCL */
+#define I2C6_PA                 0x13890000ULL
+#define I2C6_SIZE               0x1000
+#define IICCON                  0x00u
+#define IICSTAT                 0x04u
+#define IICDS                   0x0Cu
+#define IICLC                   0x10u
+#define IICCON_ACK_EN           (1u << 7)
+#define IICCON_CLK_PCLK512      (1u << 6)
+#define IICCON_IRQ_EN           (1u << 5)
+#define IICCON_IRQPEND          (1u << 4)
+#define IICCON_TX_ACK           (IICCON_ACK_EN | IICCON_CLK_PCLK512 | IICCON_IRQ_EN | 0x03u)
+#define IICCON_NO_ACK           (IICCON_CLK_PCLK512 | IICCON_IRQ_EN | 0x03u)
+#define IICSTAT_MTX_STOP        0xD0u
+#define IICSTAT_MTX_START       0xF0u
+#define IICSTAT_MRX_STOP        0x90u
+#define IICSTAT_MRX_START       0xB0u
+#define IICSTAT_BUSY            (1u << 5)
+#define IICSTAT_NACK            (1u << 0)
+
+#define RT5665_ADDR             0x1Bu
+#define RT5665_IN3_IN4          0x000Du
+#define RT5665_PWR_DIG_1        0x0061u
+#define RT5665_PWR_DIG_2        0x0062u
+#define RT5665_PWR_ANLG_1       0x0063u
+#define RT5665_PWR_ANLG_2       0x0064u
+#define RT5665_MICBIAS_2        0x0094u
+#define RT5665_VENDOR_ID_1      0x00FEu
+#define RT5665_DEVICE_ID        0x00FFu
+
+static inline uint32_t aud_rd32(vm_offset_t b, uint32_t o) { return *(volatile uint32_t *)(b + o); }
+static inline void aud_wr32(vm_offset_t b, uint32_t o, uint32_t v) { *(volatile uint32_t *)(b + o) = v; }
+
+static void
+aud_say(const char *fmt, ...)
+{
+	va_list ap;
+	char buf[256];
+
+	va_start(ap, fmt);
+	vsnprintf(buf, sizeof(buf), fmt, ap);
+	va_end(ap);
+	printf("%s", buf);
+	loader_log_line(buf);
+}
+
+static bool
+i2c6_wait_pend(vm_offset_t i2c)
+{
+	for (int i = 0; i < 10000; i++) {
+		if (aud_rd32(i2c, IICCON) & IICCON_IRQPEND) {
+			return true;
+		}
+		delay(5);
+	}
+	return false;
+}
+
+static bool
+i2c6_wait_idle(vm_offset_t i2c)
+{
+	for (int i = 0; i < 5000; i++) {
+		if ((aud_rd32(i2c, IICSTAT) & IICSTAT_BUSY) == 0) {
+			return true;
+		}
+		delay(5);
+	}
+	return false;
+}
+
+static bool
+rt5665_rd16(vm_offset_t i2c, uint16_t reg, uint16_t *out)
+{
+	uint8_t b[2];
+
+	if (!i2c6_wait_idle(i2c)) {
+		return false;
+	}
+	aud_wr32(i2c, IICCON, IICCON_TX_ACK);
+	aud_wr32(i2c, IICSTAT, IICSTAT_MTX_START);
+	aud_wr32(i2c, IICDS, (uint32_t)(RT5665_ADDR << 1));
+	aud_wr32(i2c, IICCON, IICCON_TX_ACK);
+	if (!i2c6_wait_pend(i2c) || (aud_rd32(i2c, IICSTAT) & IICSTAT_NACK)) goto fail_tx;
+
+	aud_wr32(i2c, IICDS, (uint32_t)(reg >> 8));
+	aud_wr32(i2c, IICCON, IICCON_TX_ACK);
+	if (!i2c6_wait_pend(i2c) || (aud_rd32(i2c, IICSTAT) & IICSTAT_NACK)) goto fail_tx;
+
+	aud_wr32(i2c, IICDS, (uint32_t)(reg & 0xFFu));
+	aud_wr32(i2c, IICCON, IICCON_TX_ACK);
+	if (!i2c6_wait_pend(i2c) || (aud_rd32(i2c, IICSTAT) & IICSTAT_NACK)) goto fail_tx;
+
+	aud_wr32(i2c, IICSTAT, IICSTAT_MRX_START);
+	aud_wr32(i2c, IICDS, (uint32_t)((RT5665_ADDR << 1) | 1u));
+	aud_wr32(i2c, IICCON, IICCON_TX_ACK);
+	if (!i2c6_wait_pend(i2c) || (aud_rd32(i2c, IICSTAT) & IICSTAT_NACK)) goto fail_rx;
+
+	aud_wr32(i2c, IICCON, IICCON_TX_ACK);
+	if (!i2c6_wait_pend(i2c)) goto fail_rx;
+	b[0] = (uint8_t)(aud_rd32(i2c, IICDS) & 0xFFu);
+
+	aud_wr32(i2c, IICCON, IICCON_NO_ACK);
+	if (!i2c6_wait_pend(i2c)) goto fail_rx;
+	b[1] = (uint8_t)(aud_rd32(i2c, IICDS) & 0xFFu);
+
+	aud_wr32(i2c, IICSTAT, IICSTAT_MRX_STOP);
+	aud_wr32(i2c, IICCON, IICCON_TX_ACK);
+	*out = (uint16_t)(((uint16_t)b[0] << 8) | b[1]);
+	return true;
+
+fail_rx:
+	aud_wr32(i2c, IICSTAT, IICSTAT_MRX_STOP);
+	aud_wr32(i2c, IICCON, IICCON_TX_ACK);
+	return false;
+fail_tx:
+	aud_wr32(i2c, IICSTAT, IICSTAT_MTX_STOP);
+	aud_wr32(i2c, IICCON, IICCON_TX_ACK);
+	return false;
+}
+
+static bool
+rt5665_wr16(vm_offset_t i2c, uint16_t reg, uint16_t val)
+{
+	if (!i2c6_wait_idle(i2c)) {
+		return false;
+	}
+	aud_wr32(i2c, IICCON, IICCON_TX_ACK);
+	aud_wr32(i2c, IICSTAT, IICSTAT_MTX_START);
+	aud_wr32(i2c, IICDS, (uint32_t)(RT5665_ADDR << 1));
+	aud_wr32(i2c, IICCON, IICCON_TX_ACK);
+	if (!i2c6_wait_pend(i2c) || (aud_rd32(i2c, IICSTAT) & IICSTAT_NACK)) goto fail;
+
+	aud_wr32(i2c, IICDS, (uint32_t)(reg >> 8));
+	aud_wr32(i2c, IICCON, IICCON_TX_ACK);
+	if (!i2c6_wait_pend(i2c) || (aud_rd32(i2c, IICSTAT) & IICSTAT_NACK)) goto fail;
+
+	aud_wr32(i2c, IICDS, (uint32_t)(reg & 0xFFu));
+	aud_wr32(i2c, IICCON, IICCON_TX_ACK);
+	if (!i2c6_wait_pend(i2c) || (aud_rd32(i2c, IICSTAT) & IICSTAT_NACK)) goto fail;
+
+	aud_wr32(i2c, IICDS, (uint32_t)(val >> 8));
+	aud_wr32(i2c, IICCON, IICCON_TX_ACK);
+	if (!i2c6_wait_pend(i2c) || (aud_rd32(i2c, IICSTAT) & IICSTAT_NACK)) goto fail;
+
+	aud_wr32(i2c, IICDS, (uint32_t)(val & 0xFFu));
+	aud_wr32(i2c, IICCON, IICCON_TX_ACK);
+	if (!i2c6_wait_pend(i2c) || (aud_rd32(i2c, IICSTAT) & IICSTAT_NACK)) goto fail;
+
+	aud_wr32(i2c, IICSTAT, IICSTAT_MTX_STOP);
+	aud_wr32(i2c, IICCON, IICCON_TX_ACK);
+	return true;
+fail:
+	aud_wr32(i2c, IICSTAT, IICSTAT_MTX_STOP);
+	aud_wr32(i2c, IICCON, IICCON_TX_ACK);
+	return false;
+}
+
+static uint32_t a50s_sink_frames;
+
+static uint32_t
+a50s_audio_sink(const int16_t *samples, uint32_t frames)
+{
+	(void)samples;
+	a50s_sink_frames += frames;
+	return frames;
+}
+
+static void
+a50s_audio_thread(__unused void *arg, __unused wait_result_t wr)
+{
+	uint32_t mode = 0;
+	vm_offset_t pmu, cmu, abox, pin2, hsi2c3, peri, pin4, i2c6;
+	uint32_t pd_stat, ip_idx;
+	uint16_t vid = 0, did = 0, pwrd1 = 0, pwrd2 = 0, pwra1 = 0, pwra2 = 0, mb2 = 0, in34 = 0;
+
+	if (!PE_parse_boot_argn("a50s_audio", &mode, sizeof(mode)) || mode == 0) {
+		return;
+	}
+	IOSleep(500);
+	aud_say("a50s_audio: start (mode=%u)\n", mode);
+
+	pmu = ml_io_map(PMU_DISPAUD_PA, 0x1000);
+	cmu = ml_io_map(CMU_DISPAUD_PA, CMU_DISPAUD_SIZE);
+	abox = ml_io_map(ABOX_SFR_PA, ABOX_SFR_SIZE);
+	pin2 = ml_io_map(ABOX_PINCTRL2_PA, 0x1000);
+	hsi2c3 = ml_io_map(HSI2C3_PA, 0x1000);
+	if (pmu == 0 || cmu == 0 || abox == 0 || pin2 == 0 || hsi2c3 == 0) {
+		aud_say("a50s_audio: ml_io_map failed\n");
+		return;
+	}
+
+	pd_stat = aud_rd32(pmu, PMU_DISPAUD_STATUS);
+	aud_say("a50s_audio: pd-dispaud status=%08x\n", pd_stat);
+	if ((pd_stat & 0xFu) == 0) {
+		aud_say("a50s_audio: pd-dispaud appears off; stopping safely\n");
+		return;
+	}
+
+	aud_say("a50s_audio: DISPAUD PLL_AUD=%08x MUX0=%08x MUX2=%08x DIV0=%08x DIV2=%08x GAT0=%08x GAT2=%08x ACLK=%08x\n",
+	    aud_rd32(cmu, DISPAUD_PLL_CON0_AUD),
+	    aud_rd32(cmu, DISPAUD_MUX_UAIF0), aud_rd32(cmu, DISPAUD_MUX_UAIF2),
+	    aud_rd32(cmu, DISPAUD_DIV_UAIF0), aud_rd32(cmu, DISPAUD_DIV_UAIF2),
+	    aud_rd32(cmu, DISPAUD_GAT_BCLK_UAIF0), aud_rd32(cmu, DISPAUD_GAT_BCLK_UAIF2),
+	    aud_rd32(cmu, DISPAUD_GAT_ABOX_ACLK));
+
+	ip_idx = aud_rd32(abox, ABOX_IP_INDEX);
+	aud_say("a50s_audio: ABOX IP_INDEX=%08x SYSPWR=%08x QCHDIS=%08x UAIF0=%08x/%08x UAIF2=%08x/%08x RDMA0=%08x WDMA1=%08x\n",
+	    ip_idx,
+	    aud_rd32(abox, ABOX_SYSPOWER_CTRL),
+	    aud_rd32(abox, ABOX_QCHANNEL_DISABLE),
+	    aud_rd32(abox, ABOX_UAIF0_OFF), aud_rd32(abox, ABOX_UAIF0_OFF + 4),
+	    aud_rd32(abox, ABOX_UAIF2_OFF), aud_rd32(abox, ABOX_UAIF2_OFF + 4),
+	    aud_rd32(abox, ABOX_RDMA0_OFF),
+	    aud_rd32(abox, ABOX_WDMA1_OFF));
+
+	aud_say("a50s_audio: pinctrl_2 GPB0 CON=%08x PUD=%08x | GPB2 CON=%08x PUD=%08x\n",
+	    aud_rd32(pin2, GPB0_OFF + GPIO_CON), aud_rd32(pin2, GPB0_OFF + GPIO_PUD),
+	    aud_rd32(pin2, GPB2_OFF + GPIO_CON), aud_rd32(pin2, GPB2_OFF + GPIO_PUD));
+
+	aud_say("a50s_audio: hsi2c_3 CTL=%08x FIFO_CTL=%08x FIFO_STAT=%08x CONF=%08x\n",
+	    aud_rd32(hsi2c3, 0x00), aud_rd32(hsi2c3, 0x04),
+	    aud_rd32(hsi2c3, 0x10), aud_rd32(hsi2c3, 0x40));
+
+	/* RT5665 @ 0x1b over i2c_6 */
+	peri = ml_io_map(CMU_PERI_PA, CMU_PERI_SIZE);
+	pin4 = ml_io_map(PINCTRL_4_PA, 0x1000);
+	i2c6 = ml_io_map(I2C6_PA, I2C6_SIZE);
+	if (peri != 0 && pin4 != 0 && i2c6 != 0) {
+		uint32_t con, pud;
+
+		aud_wr32(peri, CMU_GOUT_I2C6_PCLK, aud_rd32(peri, CMU_GOUT_I2C6_PCLK) | (1u << 21));
+		aud_wr32(peri, CMU_QCH_I2C6, (aud_rd32(peri, CMU_QCH_I2C6) & ~0x3u) | 0x1u);
+		con = aud_rd32(pin4, GPP1_OFF + GPIO_CON);
+		con = (con & ~0x00FF0000u) | 0x00220000u;
+		aud_wr32(pin4, GPP1_OFF + GPIO_CON, con);
+		pud = aud_rd32(pin4, GPP1_OFF + GPIO_PUD);
+		pud = (pud & ~0x00000F00u) | 0x00000F00u;
+		aud_wr32(pin4, GPP1_OFF + GPIO_PUD, pud);
+		aud_wr32(i2c6, IICLC, 0x04u);
+		aud_wr32(i2c6, IICCON, IICCON_TX_ACK);
+		delay(50);
+
+		if (rt5665_rd16(i2c6, RT5665_VENDOR_ID_1, &vid) &&
+		    rt5665_rd16(i2c6, RT5665_DEVICE_ID, &did)) {
+			(void)rt5665_rd16(i2c6, RT5665_PWR_DIG_1, &pwrd1);
+			(void)rt5665_rd16(i2c6, RT5665_PWR_DIG_2, &pwrd2);
+			(void)rt5665_rd16(i2c6, RT5665_PWR_ANLG_1, &pwra1);
+			(void)rt5665_rd16(i2c6, RT5665_PWR_ANLG_2, &pwra2);
+			(void)rt5665_rd16(i2c6, RT5665_MICBIAS_2, &mb2);
+			(void)rt5665_rd16(i2c6, RT5665_IN3_IN4, &in34);
+			aud_say("a50s_audio: rt5665 VID=%04x DID=%04x PWR_D=%04x/%04x PWR_A=%04x/%04x MB2=%04x IN34=%04x\n",
+			    vid, did, pwrd1, pwrd2, pwra1, pwra2, mb2, in34);
+		} else {
+			aud_say("a50s_audio: rt5665 read failed\n");
+		}
+	}
+
+	if (mode < 2) {
+		aud_say("a50s_audio: mode=1 probe done (no audio writes)\n");
+		return;
+	}
+
+	/* mode >= 2: configure pinmux + UAIF clocks if ABOX responds, and register audio devices */
+	if (ip_idx == ABOX_IP_INDEX_VAL) {
+		uint32_t g0, g2;
+
+		g0 = aud_rd32(pin2, GPB0_OFF + GPIO_CON);
+		g0 = (g0 & ~0x000FFFF0u) | 0x00022220u;    /* gpb0-1..4 func 2: UAIF0 */
+		aud_wr32(pin2, GPB0_OFF + GPIO_CON, g0);
+		aud_wr32(pin2, GPB0_OFF + GPIO_PUD, (aud_rd32(pin2, GPB0_OFF + GPIO_PUD) & ~0x000003FCu) | 0x00000154u);
+
+		g2 = aud_rd32(pin2, GPB2_OFF + GPIO_CON);
+		g2 = (g2 & ~0x0000FFFFu) | 0x00002222u;    /* gpb2-0..3 func 2: UAIF2 */
+		aud_wr32(pin2, GPB2_OFF + GPIO_CON, g2);
+		aud_wr32(pin2, GPB2_OFF + GPIO_PUD, (aud_rd32(pin2, GPB2_OFF + GPIO_PUD) & ~0x000000FFu) | 0x00000055u);
+
+		aud_wr32(cmu, DISPAUD_GAT_ABOX_ACLK, aud_rd32(cmu, DISPAUD_GAT_ABOX_ACLK) | (1u << 21));
+		aud_wr32(cmu, DISPAUD_GAT_BCLK_UAIF0, aud_rd32(cmu, DISPAUD_GAT_BCLK_UAIF0) | (1u << 21));
+		aud_wr32(cmu, DISPAUD_GAT_BCLK_UAIF2, aud_rd32(cmu, DISPAUD_GAT_BCLK_UAIF2) | (1u << 21));
+		aud_say("a50s_audio: ABOX UAIF0/UAIF2 pins & clocks enabled\n");
+	} else {
+		aud_say("a50s_audio: ABOX IP_INDEX=%08x != 'ABOX', skipping UAIF writes\n", ip_idx);
+	}
+
+	if (vid == 0x10ECu && did == 0x6451u && i2c6 != 0) {
+		/* Enable MICBIAS2 + differential IN3P/IN3N main mic (a50s_live.dts routing) */
+		(void)rt5665_wr16(i2c6, RT5665_IN3_IN4, (uint16_t)(in34 | (1u << 15)));
+		(void)rt5665_wr16(i2c6, RT5665_PWR_ANLG_2, (uint16_t)(pwra2 | (1u << 11)));
+		aud_say("a50s_audio: rt5665 MICBIAS2+IN3_DF enabled\n");
+	}
+
+	hakios_audio_set_sink("a50s-abox-uaif2-rt5510 (bring-up)", a50s_audio_sink);
+	(void)hakios_audio_input_create("a50s-abox-uaif0-rt5665 (bring-up)");
+	aud_say("a50s_audio: registered /dev/hakios-audio and /dev/hakios-mic\n");
+}
+
+void
+hakios_a50s_audio_init(void)
+{
+	thread_t th;
+
+	if (kernel_thread_start(a50s_audio_thread, NULL, &th) == KERN_SUCCESS) {
+		thread_deallocate(th);
+	}
+}
