@@ -19,3 +19,8 @@ driver A50S_AUDIO
 	file bsd/dev/hakios.a50s_audio.c
 	default n
 	help Galaxy A50s ABOX + RT5665 + RT5510 audio bring-up (a50s_audio=1/2)
+
+driver A50S_VIB
+	file bsd/dev/hakios.a50s_vib.c
+	default n
+	help Galaxy A50s sec_vib vibration motor on GPA2-1 (a50s_vib=1)

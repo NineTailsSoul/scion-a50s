@@ -42,7 +42,7 @@ def main() -> int:
         expected=2,
     )
 
-    # 2. Skip S9-only gamma/brightness writes in hakios_s6e3ha8_init() on Exynos 9611
+    # 2. Add EA8076 DCS 0x51 brightness setter & register with hakios.backlight.cpp
     replace_exact(
         panel_c,
         (
@@ -54,7 +54,8 @@ def main() -> int:
         (
             "#if defined(EXYNOS_PRODUCT_ID) && EXYNOS_PRODUCT_ID == 0xE9610000u\n"
             "\t(void)mode;\n"
-            "\tsay(\"ea8076: DSIM0 sleep/wake mode enabled (S9 gamma/brightness skipped)\\n\");\n"
+            "\t(void)hakios_panel_register(\"ea8076\", panel_set);\n"
+            "\tsay(\"ea8076: DSIM0 sleep/wake + DCS 0x51 brightness registered\\n\");\n"
             "#else\n"
             "\tif (mode >= 1) {\n"
             "\t\tpanel_gamma_init(mode);\n"
@@ -64,7 +65,39 @@ def main() -> int:
         ),
     )
 
-    # 3. Skip panel_set() on wake in hakios_s6e3ha8_power() for EA8076
+    replace_exact(
+        panel_c,
+        (
+            "\tif (dsim == 0 || level < 0 || level > 255) {\n"
+            "\t\treturn EINVAL;\n"
+            "\t}\n"
+        ),
+        (
+            "\tif (dsim == 0 || level < 0 || level > 255) {\n"
+            "\t\treturn EINVAL;\n"
+            "\t}\n"
+            "#if defined(EXYNOS_PRODUCT_ID) && EXYNOS_PRODUCT_ID == 0xE9610000u\n"
+            "\t{\n"
+            "\t\t/* Verified from universal9611 ea8076_lcd_ctrl.c: WRCTRLD 0x53 0x20, WRDISBV 0x51 hi lo */\n"
+            "\t\tuint32_t bv = 8u + ((uint32_t)level * 492u) / 255u;\n"
+            "\t\tuint8_t wrctrld[] = { 0x53, 0x20 };\n"
+            "\t\tuint8_t wrdisbv[] = { 0x51, (uint8_t)(bv >> 8), (uint8_t)(bv & 0xFFu) };\n"
+            "\t\t(void)gamma; (void)take; (void)aor;\n"
+            "\t\tlck_mtx_lock(panel_lock);\n"
+            "\t\tok = dsim_send(key_on, sizeof(key_on)) &&\n"
+            "\t\t     dsim_send(wrctrld, sizeof(wrctrld)) &&\n"
+            "\t\t     dsim_send(wrdisbv, sizeof(wrdisbv)) &&\n"
+            "\t\t     dsim_send(key_off, sizeof(key_off));\n"
+            "\t\tlck_mtx_unlock(panel_lock);\n"
+            "\t\tpanel_level = level;\n"
+            "\t\tsay(\"ea8076: brightness %d -> bv=%u (%s)\\n\", level, bv, ok ? \"ok\" : \"fail\");\n"
+            "\t\treturn ok ? 0 : EIO;\n"
+            "\t}\n"
+            "#endif\n"
+        ),
+    )
+
+    # 3. Apply EA8076 brightness on wake in hakios_s6e3ha8_power()
     replace_exact(
         panel_c,
         (
@@ -73,13 +106,9 @@ def main() -> int:
             "\t\t}\n"
         ),
         (
-            "#if !(defined(EXYNOS_PRODUCT_ID) && EXYNOS_PRODUCT_ID == 0xE9610000u)\n"
             "\t\tif (level >= 0) {\n"
             "\t\t\t(void)panel_set(level);         /* (logs itself) */\n"
             "\t\t}\n"
-            "#else\n"
-            "\t\t(void)level;\n"
-            "#endif\n"
         ),
     )
 

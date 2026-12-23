@@ -23,7 +23,7 @@ on:
       extra_cmdline:
         description: "Optional extra kernel boot-args"
         required: false
-        default: "splash=1 console_quiet=1 fbwidth=1080 fbheight=2340 fb_threads=7 fb_filter=0 mali=9 mali_mhz=572 mali_max=949 mali_gov=1 touch_coalesce=1 exynos_keys=1 rtc_pmic=1 sm5713=1 cpufreq_pll=1 usb_gadget=5 usb_gadget_clk=1 panel=1 panel_sleep=1 a50s_probes=1"
+        default: "splash=1 console_quiet=1 fbwidth=1080 fbheight=2340 fb_threads=7 fb_filter=0 mali=9 mali_mhz=572 mali_max=949 mali_gov=1 touch_coalesce=1 exynos_keys=1 rtc_pmic=1 sm5713=1 cpufreq_pll=1 usb_gadget=5 usb_gadget_clk=1 panel=1 panel_sleep=1 a50s_probes=1 ufs_native_write=darwin var_hfs=ufs_darwin_data a50s_audio=2 a50s_vib=1 sdcard=2 halt_off=2 sb_bar=Split1080"
       ipsw_url:
         description: "Optional custom URL for iPhone10,3,iPhone10,6_16.5_20F66_Restore.ipsw"
         required: false
@@ -157,6 +157,7 @@ jobs:
           python3 scion-a50s/patches/mali-exynos9611.py scion-kernel
           python3 scion-a50s/patches/dpu-exynos9611.py scion-kernel
           python3 scion-a50s/patches/ea8076-panel.py scion-kernel
+          python3 scion-a50s/patches/sdcard-a50s.py scion-kernel
           python3 scion-a50s/patches/part2-drivers-a50s.py scion-kernel
 
       - name: Cache theos toolchain and iPhoneOS16.5.sdk
