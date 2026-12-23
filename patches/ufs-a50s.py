@@ -261,6 +261,19 @@ def patch_ufs_darwin_data(root: Path) -> None:
     text = text.replace(old_flush, new_flush, 1)
 
     # 3. Route ufs_data_io() writes through ufs_own_write() in own mode
+    old_dio_hdr = (
+        "static int\n"
+        "ufs_data_io(bool write, uint64_t offset, uint8_t *p, uint64_t len)"
+    )
+    new_dio_hdr = (
+        "static int ufs_own_write(uint32_t part, uint64_t offset, const uint8_t *src, uint64_t len);\n\n"
+        "static int\n"
+        "ufs_data_io(bool write, uint64_t offset, uint8_t *p, uint64_t len)"
+    )
+    if old_dio_hdr not in text:
+        raise SystemExit("ufs-a50s: ufs_data_io header not found")
+    text = text.replace(old_dio_hdr, new_dio_hdr, 1)
+
     old_dio1 = (
         "\tif (offset % 4096 == 0 && len % 4096 == 0) {\n"
         "\t\terror = ufs_write(ufs_data_op(), (uint32_t)ufs_write_part, base + offset, p, len);\n"
