@@ -187,6 +187,15 @@ a50s_probes_thread(__unused void *arg, __unused wait_result_t wr)
 		    rd32(wlbt, 0x050), rd32(wlbt, 0x014), rd32(wlbt, 0x028), rd32(pmu, 0x050), rd32(pmu, 0x058));
 	}
 
+	/* 3. Safe read-only SHUB (contexthub / ssp_sensor) CMU clock probe @ 0x11000000 */
+	{
+		vm_offset_t shub = ml_io_map(0x11000000ULL, 0x1000);
+		if (shub != 0) {
+			pr_say("probe: shub_cmu@11000000: +0x0100=0x%08x +0x2000=0x%08x\n",
+			    rd32(shub, 0x0100u), rd32(shub, 0x2000u));
+		}
+	}
+
 	thread_terminate(current_thread());
 }
 

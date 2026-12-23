@@ -363,6 +363,15 @@ a50s_audio_thread(__unused void *arg, __unused wait_result_t wr)
 	hakios_audio_set_sink("a50s-abox-uaif2-rt5510 (bring-up)", a50s_audio_sink);
 	(void)hakios_audio_input_create("a50s-abox-uaif0-rt5665 (bring-up)");
 	aud_say("a50s_audio: registered /dev/hakios-audio and /dev/hakios-mic\n");
+
+	/* Verified from a50s_live.dts line 5839: rt5665 jack-detect IRQ is GPA1-2 (0x11850000 + 0x040) */
+	{
+		vm_offset_t pin0 = ml_io_map(0x11850000ULL, 0x1000);
+		if (pin0 != 0) {
+			uint32_t dat = aud_rd32(pin0, 0x044u);
+			aud_say("a50s_audio: jack-detect GPA1-2=%u (GPA1_DAT=%08x)\n", (dat >> 2) & 1u, dat);
+		}
+	}
 }
 
 void
