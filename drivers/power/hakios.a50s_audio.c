@@ -226,6 +226,103 @@ fail:
 	return false;
 }
 
+/* Verified from scion-kernel hakios.exynos_hsi2c.c (Exynos HSI2C auto mode) */
+#define HSI2C_CTL               0x00u
+#define HSI2C_CTL_MASTER        (1u << 3)
+#define HSI2C_CTL_RXCHON        (1u << 6)
+#define HSI2C_CTL_TXCHON        (1u << 7)
+#define HSI2C_FIFO_CTL          0x04u
+#define HSI2C_INT_EN            0x20u
+#define HSI2C_INT_STAT          0x24u
+#define HSI2C_INT_DONE          (1u << 7)
+#define HSI2C_INT_ERRORS        (0xFu << 8)
+#define HSI2C_FIFO_STAT         0x30u
+#define HSI2C_TX_FULL           (1u << 7)
+#define HSI2C_TX_EMPTY          (1u << 8)
+#define HSI2C_RX_EMPTY          (1u << 24)
+#define HSI2C_TX_DATA           0x34u
+#define HSI2C_RX_DATA           0x38u
+#define HSI2C_AUTO_CONF         0x44u
+#define HSI2C_AUTO_READ         (1u << 16)
+#define HSI2C_AUTO_STOP         (1u << 17)
+#define HSI2C_AUTO_RUN          (1u << 31)
+#define HSI2C_TRANS_STATUS      0x50u
+#define HSI2C_MASTER_BUSY       (1u << 17)
+#define HSI2C_ADDR              0x70u
+
+/* Verified from universal9611 rt5510.c / rt5510.h (smart speaker amp @ 0x34) */
+#define RT5510_ADDR             0x34u
+#define RT5510_REG_DEVID        0x00u
+#define RT5510_REG_SYSTEM_CTRL  0x03u
+#define RT5510_REG_SERIAL_CFG1  0x10u
+#define RT5510_REG_TDM_CFG3     0x15u
+#define RT5510_REG_VOL_CTRL     0x29u
+
+static uint32_t
+hsi2c3_msg(vm_offset_t r, uint8_t addr, bool reading, uint8_t *buf, uint32_t len, bool stop)
+{
+	uint32_t trigger = len < 8 ? len : 8, done = 0, status = 0;
+
+	aud_wr32(r, HSI2C_INT_STAT, aud_rd32(r, HSI2C_INT_STAT));
+	aud_wr32(r, HSI2C_FIFO_CTL, 0x3u | (trigger << 4) | (trigger << 16));
+	aud_wr32(r, HSI2C_CTL, HSI2C_CTL_MASTER | (reading ? HSI2C_CTL_RXCHON : HSI2C_CTL_TXCHON));
+	aud_wr32(r, HSI2C_ADDR, (uint32_t)addr << 10);
+	aud_wr32(r, HSI2C_INT_EN, HSI2C_INT_DONE | HSI2C_INT_ERRORS);
+	aud_wr32(r, HSI2C_AUTO_CONF, len | (reading ? HSI2C_AUTO_READ : 0u) | (stop ? HSI2C_AUTO_STOP : 0u));
+	aud_wr32(r, HSI2C_AUTO_CONF, aud_rd32(r, HSI2C_AUTO_CONF) | HSI2C_AUTO_RUN);
+
+	for (int i = 0; i < 100000; i++) {
+		uint32_t fifo = aud_rd32(r, HSI2C_FIFO_STAT);
+		status = aud_rd32(r, HSI2C_INT_STAT);
+		if (status & HSI2C_INT_ERRORS) {
+			return status & HSI2C_INT_ERRORS;
+		}
+		if (reading) {
+			while (done < len && !(fifo & HSI2C_RX_EMPTY)) {
+				buf[done++] = (uint8_t)aud_rd32(r, HSI2C_RX_DATA);
+				fifo = aud_rd32(r, HSI2C_FIFO_STAT);
+			}
+			if (done == len) {
+				break;
+			}
+		} else {
+			while (done < len && !(fifo & HSI2C_TX_FULL)) {
+				aud_wr32(r, HSI2C_TX_DATA, buf[done++]);
+				fifo = aud_rd32(r, HSI2C_FIFO_STAT);
+			}
+			if (done == len && (status & HSI2C_INT_DONE) && (fifo & HSI2C_TX_EMPTY)) {
+				break;
+			}
+		}
+		delay(1);
+	}
+	for (int i = 0; stop && (aud_rd32(r, HSI2C_TRANS_STATUS) & HSI2C_MASTER_BUSY) && i < 10000; i++) {
+		delay(1);
+	}
+	return (done == len) ? 0u : 1u;
+}
+
+static uint32_t
+rt5510_wr_bytes(vm_offset_t r, uint8_t reg, const uint8_t *data, uint32_t len)
+{
+	uint8_t pkt[5];
+
+	if (len > 4) {
+		return 1u;
+	}
+	pkt[0] = reg;
+	memcpy(pkt + 1, data, len);
+	return hsi2c3_msg(r, RT5510_ADDR, false, pkt, 1u + len, true);
+}
+
+static uint32_t
+rt5510_rd_bytes(vm_offset_t r, uint8_t reg, uint8_t *out, uint32_t len)
+{
+	uint32_t err = hsi2c3_msg(r, RT5510_ADDR, false, &reg, 1u, false);
+
+	return err ? err : hsi2c3_msg(r, RT5510_ADDR, true, out, len, true);
+}
+
 static uint32_t a50s_sink_frames;
 
 static uint32_t
@@ -348,9 +445,33 @@ a50s_audio_thread(__unused void *arg, __unused wait_result_t wr)
 		aud_wr32(cmu, DISPAUD_GAT_ABOX_ACLK, aud_rd32(cmu, DISPAUD_GAT_ABOX_ACLK) | (1u << 21));
 		aud_wr32(cmu, DISPAUD_GAT_BCLK_UAIF0, aud_rd32(cmu, DISPAUD_GAT_BCLK_UAIF0) | (1u << 21));
 		aud_wr32(cmu, DISPAUD_GAT_BCLK_UAIF2, aud_rd32(cmu, DISPAUD_GAT_BCLK_UAIF2) | (1u << 21));
-		aud_say("a50s_audio: ABOX UAIF0/UAIF2 pins & clocks enabled\n");
+
+		/* Configure UAIF2 (speaker I2S master 48 kHz 2x16-bit) & log ABOX route/SYSPWR */
+		aud_wr32(abox, ABOX_UAIF2_OFF + 4u, 0x0984F000u);
+		aud_wr32(abox, ABOX_UAIF2_OFF, 0x01000014u);
+		aud_say("a50s_audio: ABOX UAIF0/UAIF2 pins & clocks enabled (UAIF2=%08x/%08x)\n",
+		    aud_rd32(abox, ABOX_UAIF2_OFF), aud_rd32(abox, ABOX_UAIF2_OFF + 4u));
 	} else {
 		aud_say("a50s_audio: ABOX IP_INDEX=%08x != 'ABOX', skipping UAIF writes\n", ip_idx);
+	}
+
+	/* Probe & wake Richtek RT5510 speaker amp @ 0x34 over hsi2c_3 (verified from universal9611 rt5510.c) */
+	{
+		uint8_t wake = 0x00u, id[2] = { 0, 0 };
+		uint32_t e_wake = rt5510_wr_bytes(hsi2c3, RT5510_REG_SYSTEM_CTRL, &wake, 1u);
+		uint32_t e_id = e_wake ? e_wake : rt5510_rd_bytes(hsi2c3, RT5510_REG_DEVID, id, 2u);
+		uint16_t devid = (uint16_t)(((uint16_t)id[0] << 8) | id[1]);
+
+		aud_say("a50s_audio: rt5510@0x34 wake=%u id_err=%u DEVID=0x%04x\n", e_wake, e_id, devid);
+		if (e_id == 0u && ((devid & 0x0FF0u) == 0x00E0u || (devid & 0x0FF0u) == 0x01E0u)) {
+			uint8_t cfg1 = 0x80u;      /* 16-bit audio width (reg 0x10 [7:6] = 2) */
+			uint8_t tdm3[2] = { 0x09u, 0x00u }; /* 16-bit word len */
+			uint8_t vol = 0x80u;       /* moderate safe gain */
+			(void)rt5510_wr_bytes(hsi2c3, RT5510_REG_SERIAL_CFG1, &cfg1, 1u);
+			(void)rt5510_wr_bytes(hsi2c3, RT5510_REG_TDM_CFG3, tdm3, 2u);
+			(void)rt5510_wr_bytes(hsi2c3, RT5510_REG_VOL_CTRL, &vol, 1u);
+			aud_say("a50s_audio: rt5510@0x34 configured for 16-bit I2S speaker playback\n");
+		}
 	}
 
 	if (vid == 0x10ECu && did == 0x6451u && i2c6 != 0) {
