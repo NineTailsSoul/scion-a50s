@@ -41,6 +41,7 @@
 #define DISPAUD_PLL_CON0_AUD    0x0160u
 #define DISPAUD_MUX_UAIF0       0x1010u
 #define DISPAUD_MUX_UAIF2       0x1018u
+#define DISPAUD_DIV_AUDIF       0x1800u
 #define DISPAUD_DIV_UAIF0       0x1824u
 #define DISPAUD_DIV_UAIF2       0x182Cu
 #define DISPAUD_GAT_BCLK_UAIF0  0x2000u
@@ -65,6 +66,7 @@
 #define ABOX_RDMA_BUF_OFFSET    0x10u
 #define ABOX_RDMA_STR_POINT     0x14u
 #define ABOX_RDMA_VOL_FACTOR    0x18u
+#define ABOX_RDMA_SBACK_LIMIT   0x20u
 #define ABOX_RDMA_STATUS        0x30u
 #define ABOX_WDMA1_OFF          0x2100u
 
@@ -443,6 +445,21 @@ a50s_spk_stream_loop(vm_offset_t abox)
 	aud_wr32(abox, ABOX_RDMA0_OFF + ABOX_RDMA_BUF_OFFSET, ABOX_PERIOD_BYTES);
 	aud_wr32(abox, ABOX_RDMA0_OFF + ABOX_RDMA_STR_POINT, (uint32_t)ABOX_RMEM_PA);
 	aud_wr32(abox, ABOX_RDMA0_OFF + ABOX_RDMA_VOL_FACTOR, 0x00800000u);
+	aud_wr32(abox, ABOX_RDMA0_OFF + ABOX_RDMA_SBACK_LIMIT, (4u << 4)); /* 512 bytes / 128 = 4 */
+
+	/* Set DISPAUD DIV_AUDIF (1179.648 / 16 = 73.728 MHz) & DIV_UAIF2 (73.728 / 48 = 1.536 MHz BCLK) */
+	{
+		vm_offset_t dcmu = ml_io_map(CMU_DISPAUD_PA, CMU_DISPAUD_SIZE);
+		if (dcmu != 0) {
+			uint32_t d_aud = aud_rd32(dcmu, DISPAUD_DIV_AUDIF);
+			uint32_t d_u2 = aud_rd32(dcmu, DISPAUD_DIV_UAIF2);
+			aud_wr32(dcmu, DISPAUD_DIV_AUDIF, (d_aud & ~0x3Fu) | 15u);
+			aud_wr32(dcmu, DISPAUD_DIV_UAIF2, (d_u2 & ~0xFFu) | 47u);
+			aud_say("a50s_audio: BCLK DIV_AUDIF %08x->%08x DIV_UAIF2 %08x->%08x\n",
+			    d_aud, aud_rd32(dcmu, DISPAUD_DIV_AUDIF),
+			    d_u2, aud_rd32(dcmu, DISPAUD_DIV_UAIF2));
+		}
+	}
 
 	/* Start UAIF2 first, then RDMA0 (Samsung order) */
 	aud_wr32(abox, ABOX_UAIF2_OFF, 0x01000015u);   /* master, I2S, SPK_ENABLE (bit 0) */
@@ -453,19 +470,23 @@ a50s_spk_stream_loop(vm_offset_t abox)
 	aud_wr32(abox, ABOX_RDMA0_OFF + ABOX_RDMA_CTRL0, r0_ctrl0 | 1u);
 
 	IOSleep(50);
-	aud_say("a50s_audio: STREAM ON (50ms): RDMA0 CTRL0=%08x STATUS=%08x ROUTE0=%08x SPUS0=%08x SBANK0=%08x\n",
+	aud_say("a50s_audio: STREAM ON (50ms): RDMA0 CTRL0=%08x STATUS=%08x SBACK=%08x ROUTE0=%08x SPUS0=%08x SBANK0=%08x\n",
 	    aud_rd32(abox, ABOX_RDMA0_OFF + ABOX_RDMA_CTRL0),
 	    aud_rd32(abox, ABOX_RDMA0_OFF + ABOX_RDMA_STATUS),
+	    aud_rd32(abox, ABOX_RDMA0_OFF + ABOX_RDMA_SBACK_LIMIT),
 	    aud_rd32(abox, ABOX_ROUTE_CTRL0),
 	    aud_rd32(abox, ABOX_SPUS_CTRL0),
 	    aud_rd32(abox, ABOX_SPUS_SBANK_RDMA0));
 
-	/* Play beep for ~0.4 s, then continuously feed live iOS audio from /dev/hakios-audio */
-	IOSleep(400);
-	aud_say("a50s_audio: STREAM (450ms): STATUS=%08x\n", aud_rd32(abox, ABOX_RDMA0_OFF + ABOX_RDMA_STATUS));
-	for (;;) {
+	/* Play 440 Hz demo beep for ~2.0 s at startup, then feed live iOS audio from /dev/hakios-audio */
+	IOSleep(2000);
+	aud_say("a50s_audio: STREAM (2s): STATUS=%08x sink_frames=%u\n",
+	    aud_rd32(abox, ABOX_RDMA0_OFF + ABOX_RDMA_STATUS), a50s_sink_frames);
+	for (uint32_t tick = 0;; tick++) {
 		uint32_t status = aud_rd32(abox, ABOX_RDMA0_OFF + ABOX_RDMA_STATUS);
-		uint32_t hw_period = (status & 0x1FFFFu) / ABOX_PERIOD_BYTES;
+		/* Verified from universal9611 abox.h: RBUF_OFFSET is bits [28:16] */
+		uint32_t rbuf_off = (status >> 16) & 0x1FFFu;
+		uint32_t hw_period = rbuf_off / ABOX_PERIOD_BYTES;
 		uint32_t p_off = (wr_period & 7u) * (ABOX_PERIOD_BYTES / 2u);
 		uint32_t rd = a50s_soft_rd;
 		uint32_t wr = a50s_soft_wr;
@@ -484,6 +505,10 @@ a50s_spk_stream_loop(vm_offset_t abox)
 			}
 			a50s_soft_rd = rd;
 			wr_period++;
+		}
+		if ((tick % 1000u) == 0u && tick > 0u) {
+			aud_say("a50s_audio: tick=%u STATUS=%08x hw_p=%u wr_p=%u sink=%u\n",
+			    tick, status, hw_period, wr_period, a50s_sink_frames);
 		}
 		IOSleep(5);
 	}
