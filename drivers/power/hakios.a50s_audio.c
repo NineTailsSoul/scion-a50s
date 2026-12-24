@@ -47,15 +47,31 @@
 #define DISPAUD_GAT_BCLK_UAIF2  0x2008u
 #define DISPAUD_GAT_ABOX_ACLK   0x2020u
 
-/* ABOX core offsets */
+/* ABOX core offsets (verified from universal9611 sound/soc/samsung/abox/abox.h) */
 #define ABOX_IP_INDEX           0x0000u
 #define ABOX_IP_INDEX_VAL       0x41424F58u     /* "ABOX" */
 #define ABOX_SYSPOWER_CTRL      0x0010u
-#define ABOX_QCHANNEL_DISABLE   0x0018u
+#define ABOX_QCHANNEL_DISABLE   0x0038u
+#define ABOX_ROUTE_CTRL0        0x0040u
+#define ABOX_SPUS_CTRL0         0x0200u
+#define ABOX_SPUS_CTRL1         0x0204u
+#define ABOX_SPUS_SBANK_RDMA0   0x0220u
 #define ABOX_UAIF0_OFF          0x0500u
 #define ABOX_UAIF2_OFF          0x0520u
 #define ABOX_RDMA0_OFF          0x1000u
+#define ABOX_RDMA_CTRL0         0x00u
+#define ABOX_RDMA_BUF_STR       0x08u
+#define ABOX_RDMA_BUF_END       0x0Cu
+#define ABOX_RDMA_BUF_OFFSET    0x10u
+#define ABOX_RDMA_STR_POINT     0x14u
+#define ABOX_RDMA_VOL_FACTOR    0x18u
+#define ABOX_RDMA_STATUS        0x30u
 #define ABOX_WDMA1_OFF          0x2100u
+
+/* Verified from a50s_live.dts: abox_rmem@0xE9400000 size 0x2800000 */
+#define ABOX_RMEM_PA            0xE9400000ULL
+#define ABOX_RING_BYTES         16384u          /* 8 periods x 512 stereo 16-bit frames */
+#define ABOX_PERIOD_BYTES       2048u           /* 512 frames @ 48 kHz = ~10.67 ms */
 
 /* pinctrl_2 bank offsets (Exynos 9611 standard 0x20 stride) */
 #define GPB0_OFF                0x000u          /* gpb0-1..4: UAIF0 */
@@ -344,13 +360,121 @@ rt5510_rd_bytes(vm_offset_t r, uint8_t reg, uint8_t *out, uint32_t len)
 }
 
 static uint32_t a50s_sink_frames;
+#define SOFT_RING_FRAMES        16384u
+static int16_t a50s_soft_ring[SOFT_RING_FRAMES * 2];
+static volatile uint32_t a50s_soft_wr, a50s_soft_rd;
 
 static uint32_t
 a50s_audio_sink(const int16_t *samples, uint32_t frames)
 {
-	(void)samples;
-	a50s_sink_frames += frames;
-	return frames;
+	uint32_t wr = a50s_soft_wr;
+	uint32_t rd = a50s_soft_rd;
+	uint32_t space = SOFT_RING_FRAMES - (wr - rd);
+	uint32_t take = frames < space ? frames : space;
+
+	for (uint32_t i = 0; i < take; i++) {
+		uint32_t idx = ((wr + i) & (SOFT_RING_FRAMES - 1u)) * 2u;
+		a50s_soft_ring[idx] = samples[i * 2u];
+		a50s_soft_ring[idx + 1u] = samples[i * 2u + 1u];
+	}
+	a50s_soft_wr = wr + take;
+	a50s_sink_frames += take;
+	return take;
+}
+
+/* Simple 16-entry quarter-wave sine table for gentle 440 Hz startup beep (-18 dBFS) */
+static int16_t
+beep_sample(uint32_t idx)
+{
+	static const int16_t q[16] = {
+		0, 392, 780, 1161, 1530, 1885, 2222, 2537,
+		2828, 3092, 3326, 3528, 3696, 3827, 3922, 3977
+	};
+	uint32_t ph = idx & 63u;
+	if (ph < 16u) return q[ph];
+	if (ph < 32u) return q[31u - ph];
+	if (ph < 48u) return (int16_t)-q[ph - 32u];
+	return (int16_t)-q[63u - ph];
+}
+
+static void
+a50s_spk_stream_loop(vm_offset_t abox)
+{
+	vm_offset_t ring = ml_io_map(ABOX_RMEM_PA, ABOX_RING_BYTES);
+	volatile int16_t *dma = (volatile int16_t *)ring;
+	uint32_t wr_period = 0;
+	uint32_t r0_ctrl0;
+
+	if (ring == 0) {
+		aud_say("a50s_audio: failed to map ABOX_RMEM_PA\n");
+		return;
+	}
+	/* Fill ring with gentle 440 Hz test tone (~0.34 s) */
+	for (uint32_t i = 0; i < ABOX_RING_BYTES / 4u; i++) {
+		int16_t s = beep_sample(i);
+		dma[i * 2u] = s;
+		dma[i * 2u + 1u] = s;
+	}
+
+	/* Power DRAM path & hold ACLK + BCLK_UAIF2 Q-channels on */
+	aud_wr32(abox, ABOX_SYSPOWER_CTRL, 1u);
+	aud_wr32(abox, ABOX_QCHANNEL_DISABLE, aud_rd32(abox, ABOX_QCHANNEL_DISABLE) | (1u << 0) | (1u << 4));
+
+	/* Route RDMA0 -> SPUS OUT0 -> SIFS1 -> UAIF2 (broken headphone jack completely ignored!) */
+	aud_wr32(abox, ABOX_SPUS_SBANK_RDMA0, (aud_rd32(abox, ABOX_SPUS_SBANK_RDMA0) & ~(0x3FFu << 20)) | (32u << 20));
+	aud_wr32(abox, ABOX_SPUS_CTRL0, aud_rd32(abox, ABOX_SPUS_CTRL0) & ~0xFu);
+	aud_wr32(abox, ABOX_SPUS_CTRL1, aud_rd32(abox, ABOX_SPUS_CTRL1) & ~(0x7u << 16));
+	aud_wr32(abox, ABOX_ROUTE_CTRL0, (aud_rd32(abox, ABOX_ROUTE_CTRL0) & ~(0xFu << 8)) | (2u << 8));
+
+	/* Program RDMA0 ring in abox_rmem (below 4 GB) */
+	aud_wr32(abox, ABOX_RDMA0_OFF + ABOX_RDMA_BUF_STR, (uint32_t)ABOX_RMEM_PA);
+	aud_wr32(abox, ABOX_RDMA0_OFF + ABOX_RDMA_BUF_END, (uint32_t)(ABOX_RMEM_PA + ABOX_RING_BYTES));
+	aud_wr32(abox, ABOX_RDMA0_OFF + ABOX_RDMA_BUF_OFFSET, ABOX_PERIOD_BYTES);
+	aud_wr32(abox, ABOX_RDMA0_OFF + ABOX_RDMA_STR_POINT, (uint32_t)ABOX_RMEM_PA);
+	aud_wr32(abox, ABOX_RDMA0_OFF + ABOX_RDMA_VOL_FACTOR, 0x00800000u);
+
+	/* Start UAIF2 first, then RDMA0 (Samsung order) */
+	aud_wr32(abox, ABOX_UAIF2_OFF, 0x01000015u);   /* master, I2S, SPK_ENABLE (bit 0) */
+	r0_ctrl0 = aud_rd32(abox, ABOX_RDMA0_OFF + ABOX_RDMA_CTRL0);
+	if (((r0_ctrl0 >> 19) & 0xFu) == 0u) {
+		r0_ctrl0 |= (8u << 19);                /* BURST_LEN = 8 */
+	}
+	aud_wr32(abox, ABOX_RDMA0_OFF + ABOX_RDMA_CTRL0, r0_ctrl0 | 1u);
+
+	IOSleep(50);
+	aud_say("a50s_audio: STREAM ON: RDMA0 CTRL0=%08x STATUS=%08x ROUTE0=%08x SPUS0=%08x SBANK0=%08x\n",
+	    aud_rd32(abox, ABOX_RDMA0_OFF + ABOX_RDMA_CTRL0),
+	    aud_rd32(abox, ABOX_RDMA0_OFF + ABOX_RDMA_STATUS),
+	    aud_rd32(abox, ABOX_ROUTE_CTRL0),
+	    aud_rd32(abox, ABOX_SPUS_CTRL0),
+	    aud_rd32(abox, ABOX_SPUS_SBANK_RDMA0));
+
+	/* Play beep for ~0.4 s, then continuously feed live iOS audio from /dev/hakios-audio */
+	IOSleep(400);
+	for (;;) {
+		uint32_t status = aud_rd32(abox, ABOX_RDMA0_OFF + ABOX_RDMA_STATUS);
+		uint32_t hw_period = (status & 0x1FFFFu) / ABOX_PERIOD_BYTES;
+		uint32_t p_off = (wr_period & 7u) * (ABOX_PERIOD_BYTES / 2u);
+		uint32_t rd = a50s_soft_rd;
+		uint32_t wr = a50s_soft_wr;
+
+		if (hw_period != (wr_period & 7u)) {
+			for (uint32_t i = 0; i < ABOX_PERIOD_BYTES / 4u; i++) {
+				if (rd != wr) {
+					uint32_t sidx = (rd & (SOFT_RING_FRAMES - 1u)) * 2u;
+					dma[p_off + i * 2u] = a50s_soft_ring[sidx];
+					dma[p_off + i * 2u + 1u] = a50s_soft_ring[sidx + 1u];
+					rd++;
+				} else {
+					dma[p_off + i * 2u] = 0;
+					dma[p_off + i * 2u + 1u] = 0;
+				}
+			}
+			a50s_soft_rd = rd;
+			wr_period++;
+		}
+		IOSleep(5);
+	}
 }
 
 static void
@@ -539,6 +663,10 @@ a50s_audio_thread(__unused void *arg, __unused wait_result_t wr)
 	hakios_audio_set_sink("a50s-abox-uaif2-rt5510 (speaker only, jack ignored)", a50s_audio_sink);
 	(void)hakios_audio_input_create("a50s-abox-uaif0-rt5665 (built-in mic, jack ignored)");
 	aud_say("a50s_audio: registered /dev/hakios-audio and /dev/hakios-mic (headphone jack permanently ignored)\n");
+
+	if (ip_idx == ABOX_IP_INDEX_VAL) {
+		a50s_spk_stream_loop(abox);
+	}
 }
 
 void
