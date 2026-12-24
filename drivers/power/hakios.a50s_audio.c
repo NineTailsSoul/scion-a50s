@@ -277,6 +277,8 @@ hsi2c3_msg(vm_offset_t r, uint8_t addr, bool reading, uint8_t *buf, uint32_t len
 	aud_wr32(r, HSI2C_AUTO_CONF, len | (reading ? HSI2C_AUTO_READ : 0u) | (stop ? HSI2C_AUTO_STOP : 0u));
 	aud_wr32(r, HSI2C_AUTO_CONF, aud_rd32(r, HSI2C_AUTO_CONF) | HSI2C_AUTO_RUN);
 
+	bool got_done = false;
+
 	for (int i = 0; i < 100000; i++) {
 		uint32_t fifo = aud_rd32(r, HSI2C_FIFO_STAT);
 		status = aud_rd32(r, HSI2C_INT_STAT);
@@ -289,6 +291,7 @@ hsi2c3_msg(vm_offset_t r, uint8_t addr, bool reading, uint8_t *buf, uint32_t len
 				fifo = aud_rd32(r, HSI2C_FIFO_STAT);
 			}
 			if (done == len) {
+				got_done = true;
 				break;
 			}
 		} else {
@@ -297,6 +300,7 @@ hsi2c3_msg(vm_offset_t r, uint8_t addr, bool reading, uint8_t *buf, uint32_t len
 				fifo = aud_rd32(r, HSI2C_FIFO_STAT);
 			}
 			if (done == len && (status & HSI2C_INT_DONE) && (fifo & HSI2C_TX_EMPTY)) {
+				got_done = true;
 				break;
 			}
 		}
@@ -305,7 +309,7 @@ hsi2c3_msg(vm_offset_t r, uint8_t addr, bool reading, uint8_t *buf, uint32_t len
 	for (int i = 0; stop && (aud_rd32(r, HSI2C_TRANS_STATUS) & HSI2C_MASTER_BUSY) && i < 10000; i++) {
 		delay(1);
 	}
-	return (done == len) ? 0u : 1u;
+	return got_done ? 0u : 0xDEADu;
 }
 
 static uint32_t
@@ -473,9 +477,28 @@ a50s_audio_thread(__unused void *arg, __unused wait_result_t wr)
 
 	/* Probe & wake Richtek RT5510 speaker amp @ 0x34 over hsi2c_3 (verified from universal9611 rt5510.c) */
 	{
+		vm_offset_t cmgp_cmu = ml_io_map(0x11C00000ULL, 0x4000);
+		vm_offset_t cmgp_pin = ml_io_map(0x11C20000ULL, 0x1000);
 		uint8_t wake = 0x00u, id[2] = { 0, 0 };
 		uint32_t e_wake, e_id;
 		uint16_t devid;
+
+		if (cmgp_cmu != 0) {
+			/* Enable CMGP00 I2C (hsi2c_3 @ 0x11D10000) clocks + RSTNSYNC (cmucal-sfr.c) */
+			aud_wr32(cmgp_cmu, 0x2018u, aud_rd32(cmgp_cmu, 0x2018u) | (3u << 20));
+			aud_wr32(cmgp_cmu, 0x201Cu, aud_rd32(cmgp_cmu, 0x201Cu) | (3u << 20));
+			aud_wr32(cmgp_cmu, 0x2044u, aud_rd32(cmgp_cmu, 0x2044u) | (3u << 20));
+			aud_wr32(cmgp_cmu, 0x3014u, (aud_rd32(cmgp_cmu, 0x3014u) & ~0x3u) | 0x3u);
+		}
+		if (cmgp_pin != 0) {
+			/* a50s_live.dts hsi2c3_bus: gpm2-0 (+0x40) & gpm3-0 (+0x60) func 3, pud 0 */
+			aud_wr32(cmgp_pin, 0x040u, (aud_rd32(cmgp_pin, 0x040u) & ~0xFu) | 0x3u);
+			aud_wr32(cmgp_pin, 0x048u, aud_rd32(cmgp_pin, 0x048u) & ~0x3u);
+			aud_wr32(cmgp_pin, 0x060u, (aud_rd32(cmgp_pin, 0x060u) & ~0xFu) | 0x3u);
+			aud_wr32(cmgp_pin, 0x068u, aud_rd32(cmgp_pin, 0x068u) & ~0x3u);
+			aud_say("a50s_audio: hsi2c_3 pins gpm2-0=%08x gpm3-0=%08x\n",
+			    aud_rd32(cmgp_pin, 0x040u), aud_rd32(cmgp_pin, 0x060u));
+		}
 
 		/* Match hakios.exynos_hsi2c.c init (keep existing working TIMING_FS1/2/3!) */
 		aud_wr32(hsi2c3, HSI2C_USI_CON, 0u);
@@ -493,7 +516,8 @@ a50s_audio_thread(__unused void *arg, __unused wait_result_t wr)
 		e_id = e_wake ? e_wake : rt5510_rd_bytes(hsi2c3, RT5510_REG_DEVID, id, 2u);
 		devid = (uint16_t)(((uint16_t)id[0] << 8) | id[1]);
 
-		aud_say("a50s_audio: rt5510@0x34 wake=%u id_err=%u DEVID=0x%04x\n", e_wake, e_id, devid);
+		aud_say("a50s_audio: rt5510@0x34 wake=0x%x id_err=0x%x DEVID=0x%04x INT=%08x FIFO=%08x\n",
+		    e_wake, e_id, devid, aud_rd32(hsi2c3, HSI2C_INT_STAT), aud_rd32(hsi2c3, HSI2C_FIFO_STAT));
 		if (e_id == 0u && ((devid & 0x0FF0u) == 0x00E0u || (devid & 0x0FF0u) == 0x01E0u)) {
 			uint8_t cfg1 = 0x80u;      /* 16-bit audio width (reg 0x10 [7:6] = 2) */
 			uint8_t tdm3[2] = { 0x09u, 0x00u }; /* 16-bit word len */
