@@ -318,9 +318,19 @@ rt5510_wr_bytes(vm_offset_t r, uint8_t reg, const uint8_t *data, uint32_t len)
 static uint32_t
 rt5510_rd_bytes(vm_offset_t r, uint8_t reg, uint8_t *out, uint32_t len)
 {
-	uint32_t err = hsi2c3_msg(r, RT5510_ADDR, false, &reg, 1u, false);
+	uint32_t err = hsi2c3_msg(r, RT5510_ADDR, false, &reg, 1u, true);
 
-	return err ? err : hsi2c3_msg(r, RT5510_ADDR, true, out, len, true);
+	if (err) {
+		return err;
+	}
+	delay(50);
+	err = hsi2c3_msg(r, RT5510_ADDR, true, out, len, true);
+	if (err) {
+		aud_say("a50s_audio: rt5510 rd(0x%02x) err=%u INT=%08x FIFO=%08x TRANS=%08x\n",
+		    reg, err, aud_rd32(r, HSI2C_INT_STAT), aud_rd32(r, HSI2C_FIFO_STAT),
+		    aud_rd32(r, HSI2C_TRANS_STATUS));
+	}
+	return err;
 }
 
 static uint32_t a50s_sink_frames;
@@ -459,8 +469,12 @@ a50s_audio_thread(__unused void *arg, __unused wait_result_t wr)
 	{
 		uint8_t wake = 0x00u, id[2] = { 0, 0 };
 		uint32_t e_wake = rt5510_wr_bytes(hsi2c3, RT5510_REG_SYSTEM_CTRL, &wake, 1u);
-		uint32_t e_id = e_wake ? e_wake : rt5510_rd_bytes(hsi2c3, RT5510_REG_DEVID, id, 2u);
-		uint16_t devid = (uint16_t)(((uint16_t)id[0] << 8) | id[1]);
+		uint32_t e_id;
+		uint16_t devid;
+
+		delay(500);
+		e_id = e_wake ? e_wake : rt5510_rd_bytes(hsi2c3, RT5510_REG_DEVID, id, 2u);
+		devid = (uint16_t)(((uint16_t)id[0] << 8) | id[1]);
 
 		aud_say("a50s_audio: rt5510@0x34 wake=%u id_err=%u DEVID=0x%04x\n", e_wake, e_id, devid);
 		if (e_id == 0u && ((devid & 0x0FF0u) == 0x00E0u || (devid & 0x0FF0u) == 0x01E0u)) {
@@ -481,18 +495,9 @@ a50s_audio_thread(__unused void *arg, __unused wait_result_t wr)
 		aud_say("a50s_audio: rt5665 MICBIAS2+IN3_DF enabled\n");
 	}
 
-	hakios_audio_set_sink("a50s-abox-uaif2-rt5510 (bring-up)", a50s_audio_sink);
-	(void)hakios_audio_input_create("a50s-abox-uaif0-rt5665 (bring-up)");
-	aud_say("a50s_audio: registered /dev/hakios-audio and /dev/hakios-mic\n");
-
-	/* Verified from a50s_live.dts line 5839: rt5665 jack-detect IRQ is GPA1-2 (0x11850000 + 0x040) */
-	{
-		vm_offset_t pin0 = ml_io_map(0x11850000ULL, 0x1000);
-		if (pin0 != 0) {
-			uint32_t dat = aud_rd32(pin0, 0x044u);
-			aud_say("a50s_audio: jack-detect GPA1-2=%u (GPA1_DAT=%08x)\n", (dat >> 2) & 1u, dat);
-		}
-	}
+	hakios_audio_set_sink("a50s-abox-uaif2-rt5510 (speaker only, jack ignored)", a50s_audio_sink);
+	(void)hakios_audio_input_create("a50s-abox-uaif0-rt5665 (built-in mic, jack ignored)");
+	aud_say("a50s_audio: registered /dev/hakios-audio and /dev/hakios-mic (headphone jack permanently ignored)\n");
 }
 
 void
