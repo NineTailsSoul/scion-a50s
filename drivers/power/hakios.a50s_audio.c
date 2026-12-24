@@ -57,6 +57,7 @@
 #define ABOX_SPUS_CTRL0         0x0200u
 #define ABOX_SPUS_CTRL1         0x0204u
 #define ABOX_SPUS_SBANK_RDMA0   0x0220u
+#define ABOX_SPUS_SIFS_CNT1     0x0284u
 #define ABOX_UAIF0_OFF          0x0500u
 #define ABOX_UAIF2_OFF          0x0520u
 #define ABOX_RDMA0_OFF          0x1000u
@@ -492,7 +493,7 @@ a50s_spk_stream_loop(vm_offset_t abox)
 			    aud_rd32(abox, ABOX_QCHANNEL_DISABLE));
 		}
 	}
-	aud_say("a50s_audio: STREAM ON (50ms): RDMA0 CTRL0=%08x STATUS=%08x BUF=%08x..%08x OFF=%08x SP=%08x SBACK=%08x ROUTE0=%08x\n",
+	aud_say("a50s_audio: STREAM ON (50ms): RDMA0 CTRL0=%08x STATUS=%08x BUF=%08x..%08x OFF=%08x SP=%08x SBACK=%08x ROUTE0=%08x SIFS_CNT1=%08x\n",
 	    aud_rd32(abox, ABOX_RDMA0_OFF + ABOX_RDMA_CTRL0),
 	    aud_rd32(abox, ABOX_RDMA0_OFF + ABOX_RDMA_STATUS),
 	    aud_rd32(abox, ABOX_RDMA0_OFF + ABOX_RDMA_BUF_STR),
@@ -500,7 +501,8 @@ a50s_spk_stream_loop(vm_offset_t abox)
 	    aud_rd32(abox, ABOX_RDMA0_OFF + ABOX_RDMA_BUF_OFFSET),
 	    aud_rd32(abox, ABOX_RDMA0_OFF + ABOX_RDMA_STR_POINT),
 	    aud_rd32(abox, ABOX_RDMA0_OFF + ABOX_RDMA_SBACK_LIMIT),
-	    aud_rd32(abox, ABOX_ROUTE_CTRL0));
+	    aud_rd32(abox, ABOX_ROUTE_CTRL0),
+	    aud_rd32(abox, ABOX_SPUS_SIFS_CNT1));
 
 	/* Play 440 Hz demo beep for ~2.0 s at startup, then feed live iOS audio from /dev/hakios-audio */
 	IOSleep(2000);
@@ -704,13 +706,49 @@ a50s_audio_thread(__unused void *arg, __unused wait_result_t wr)
 		aud_say("a50s_audio: rt5510@0x34 wake=0x%x id_err=0x%x DEVID=0x%04x INT=%08x FIFO=%08x\n",
 		    e_wake, e_id, devid, aud_rd32(hsi2c3, HSI2C_INT_STAT), aud_rd32(hsi2c3, HSI2C_FIFO_STAT));
 		if (e_id == 0u && ((devid & 0x0FF0u) == 0x00E0u || (devid & 0x0FF0u) == 0x01E0u)) {
-			uint8_t cfg1 = 0x80u;      /* 16-bit audio width (reg 0x10 [7:6] = 2) */
-			uint8_t tdm3[2] = { 0x09u, 0x00u }; /* 16-bit word len */
-			uint8_t vol = 0x80u;       /* moderate safe gain */
-			(void)rt5510_wr_bytes(hsi2c3, RT5510_REG_SERIAL_CFG1, &cfg1, 1u);
-			(void)rt5510_wr_bytes(hsi2c3, RT5510_REG_TDM_CFG3, tdm3, 2u);
-			(void)rt5510_wr_bytes(hsi2c3, RT5510_REG_VOL_CTRL, &vol, 1u);
-			aud_say("a50s_audio: rt5510@0x34 configured for 16-bit I2S speaker playback\n");
+			/* Exact e4_reg_inits[] from universal9611 sound/soc/codecs/rt5510.c (lines 36-63) */
+			static const struct { uint8_t reg; uint8_t len; uint8_t data[4]; } rt5510_init[] = {
+				{ 0x20u, 1u, { 0x00u } },                         /* WDT_CTRL */
+				{ 0x30u, 1u, { 0x00u } },                         /* SPS_CTRL */
+				{ 0x50u, 1u, { 0x04u } },                         /* AUDIO_IN2_SEL */
+				{ 0xB1u, 1u, { 0x00u } },                         /* RESV11 */
+				{ 0xD3u, 1u, { 0x03u } },                         /* RESV31 */
+				{ 0xE0u, 1u, { 0x00u } },                         /* RESV40 */
+				{ 0x98u, 1u, { 0x04u } },                         /* RESV0 */
+				{ 0xB9u, 1u, { 0x82u } },                         /* RESV19 */
+				{ 0xB7u, 2u, { 0x72u, 0x73u } },                  /* RESV17 */
+				{ 0xB6u, 1u, { 0x03u } },                         /* RESV16 */
+				{ 0x6Bu, 1u, { 0x20u } },                         /* DRE_CORASE */
+				{ 0x07u, 1u, { 0x70u } },                         /* ADDA_CLOCK */
+				{ 0xBBu, 1u, { 0x20u } },                         /* RESV21 */
+				{ 0x69u, 1u, { 0x40u } },                         /* DRE_THDMODE */
+				{ 0xBDu, 2u, { 0x17u, 0xF8u } },                  /* RESV23 */
+				{ 0x70u, 1u, { 0x15u } },                         /* PWM_CTRL */
+				{ 0x7Cu, 1u, { 0x00u } },                         /* ADC_USB_MODE */
+				{ 0x46u, 1u, { 0x1Du } },                         /* PROTECTION_CFG */
+				{ 0x1Au, 4u, { 0x7Fu, 0xDBu, 0x7Fu, 0xFEu } },    /* HPF1_COEF */
+				{ 0x1Bu, 4u, { 0x7Fu, 0xDBu, 0x7Fu, 0xFEu } },    /* HPF2_COEF */
+				{ 0x51u, 1u, { 0x58u } },                         /* SIG_GAIN */
+				{ 0xA2u, 1u, { 0xCEu } },                         /* RESV6 */
+				{ 0x33u, 2u, { 0x7Fu, 0xFFu } },                  /* SIGMAX */
+				{ 0x4Cu, 2u, { 0x01u, 0x16u } },                  /* DA_GAIN */
+				{ 0x68u, 1u, { 0x07u } },                         /* DRE_CTRL */
+				{ 0x10u, 1u, { 0x80u } },                         /* SERIAL_CFG1: 16-bit */
+				{ 0x15u, 2u, { 0x09u, 0x00u } },                  /* TDM_CFG3: 16-bit word len */
+				{ 0x29u, 1u, { 0x80u } },                         /* VOL_CTRL: moderate safe gain */
+			};
+			uint32_t ok_cnt = 0;
+			uint8_t sstat = 0, irq1 = 0;
+
+			for (unsigned i = 0; i < sizeof(rt5510_init) / sizeof(rt5510_init[0]); i++) {
+				if (rt5510_wr_bytes(hsi2c3, rt5510_init[i].reg, rt5510_init[i].data, rt5510_init[i].len) == 0u) {
+					ok_cnt++;
+				}
+			}
+			(void)rt5510_rd_bytes(hsi2c3, 0x01u, &sstat, 1u);
+			(void)rt5510_rd_bytes(hsi2c3, 0x05u, &irq1, 1u);
+			aud_say("a50s_audio: rt5510@0x34 e4_reg_inits %u/%u OK (SERIAL_STAT=0x%02x IRQ1=0x%02x)\n",
+			    ok_cnt, (unsigned)(sizeof(rt5510_init) / sizeof(rt5510_init[0])), sstat, irq1);
 		}
 	}
 
