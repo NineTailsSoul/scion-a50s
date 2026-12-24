@@ -455,28 +455,52 @@ a50s_spk_stream_loop(vm_offset_t abox)
 			uint32_t d_u2 = aud_rd32(dcmu, DISPAUD_DIV_UAIF2);
 			aud_wr32(dcmu, DISPAUD_DIV_AUDIF, (d_aud & ~0x3Fu) | 15u);
 			aud_wr32(dcmu, DISPAUD_DIV_UAIF2, (d_u2 & ~0xFFu) | 47u);
-			aud_say("a50s_audio: BCLK DIV_AUDIF %08x->%08x DIV_UAIF2 %08x->%08x\n",
+			/* Force manual clock enable (bit 20 | bit 21) on ACLK & BCLK_UAIF2 */
+			aud_wr32(dcmu, DISPAUD_GAT_ABOX_ACLK, aud_rd32(dcmu, DISPAUD_GAT_ABOX_ACLK) | (3u << 20));
+			aud_wr32(dcmu, DISPAUD_GAT_BCLK_UAIF2, aud_rd32(dcmu, DISPAUD_GAT_BCLK_UAIF2) | (3u << 20));
+			aud_say("a50s_audio: BCLK DIV_AUDIF %08x->%08x DIV_UAIF2 %08x->%08x GAT_ACLK=%08x GAT_U2=%08x\n",
 			    d_aud, aud_rd32(dcmu, DISPAUD_DIV_AUDIF),
-			    d_u2, aud_rd32(dcmu, DISPAUD_DIV_UAIF2));
+			    d_u2, aud_rd32(dcmu, DISPAUD_DIV_UAIF2),
+			    aud_rd32(dcmu, DISPAUD_GAT_ABOX_ACLK),
+			    aud_rd32(dcmu, DISPAUD_GAT_BCLK_UAIF2));
 		}
 	}
 
-	/* Start UAIF2 first, then RDMA0 (Samsung order) */
+	/* Start UAIF2 first, then RDMA0 (Samsung order); pulse BUF_UPDATE (bit 29) & check BCLK toggle */
 	aud_wr32(abox, ABOX_UAIF2_OFF, 0x01000015u);   /* master, I2S, SPK_ENABLE (bit 0) */
 	r0_ctrl0 = aud_rd32(abox, ABOX_RDMA0_OFF + ABOX_RDMA_CTRL0);
 	if (((r0_ctrl0 >> 19) & 0xFu) == 0u) {
 		r0_ctrl0 |= (8u << 19);                /* BURST_LEN = 8 */
 	}
-	aud_wr32(abox, ABOX_RDMA0_OFF + ABOX_RDMA_CTRL0, r0_ctrl0 | 1u);
+	aud_wr32(abox, ABOX_RDMA0_OFF + ABOX_RDMA_CTRL0, r0_ctrl0 | (1u << 29) | 1u);
 
 	IOSleep(50);
-	aud_say("a50s_audio: STREAM ON (50ms): RDMA0 CTRL0=%08x STATUS=%08x SBACK=%08x ROUTE0=%08x SPUS0=%08x SBANK0=%08x\n",
+	/* Sample GPB2 DAT (0x14A60044) to prove whether BCLK/LRCLK toggle at physical pins */
+	{
+		vm_offset_t pin2 = ml_io_map(ABOX_PINCTRL2_PA, 0x1000);
+		uint32_t seen_lo = 0xFu, seen_hi = 0u;
+		if (pin2 != 0) {
+			for (int i = 0; i < 400; i++) {
+				uint32_t d = aud_rd32(pin2, GPB2_OFF + 0x04u) & 0xFu;
+				seen_lo &= d;
+				seen_hi |= d;
+			}
+			aud_say("a50s_audio: GPB2 pins toggled=%x (lo=%x hi=%x) CON=%08x SYSPWR_ST=%08x QCHDIS=%08x\n",
+			    (seen_lo ^ seen_hi), seen_lo, seen_hi,
+			    aud_rd32(pin2, GPB2_OFF + GPIO_CON),
+			    aud_rd32(abox, ABOX_SYSPOWER_CTRL + 4u),
+			    aud_rd32(abox, ABOX_QCHANNEL_DISABLE));
+		}
+	}
+	aud_say("a50s_audio: STREAM ON (50ms): RDMA0 CTRL0=%08x STATUS=%08x BUF=%08x..%08x OFF=%08x SP=%08x SBACK=%08x ROUTE0=%08x\n",
 	    aud_rd32(abox, ABOX_RDMA0_OFF + ABOX_RDMA_CTRL0),
 	    aud_rd32(abox, ABOX_RDMA0_OFF + ABOX_RDMA_STATUS),
+	    aud_rd32(abox, ABOX_RDMA0_OFF + ABOX_RDMA_BUF_STR),
+	    aud_rd32(abox, ABOX_RDMA0_OFF + ABOX_RDMA_BUF_END),
+	    aud_rd32(abox, ABOX_RDMA0_OFF + ABOX_RDMA_BUF_OFFSET),
+	    aud_rd32(abox, ABOX_RDMA0_OFF + ABOX_RDMA_STR_POINT),
 	    aud_rd32(abox, ABOX_RDMA0_OFF + ABOX_RDMA_SBACK_LIMIT),
-	    aud_rd32(abox, ABOX_ROUTE_CTRL0),
-	    aud_rd32(abox, ABOX_SPUS_CTRL0),
-	    aud_rd32(abox, ABOX_SPUS_SBANK_RDMA0));
+	    aud_rd32(abox, ABOX_ROUTE_CTRL0));
 
 	/* Play 440 Hz demo beep for ~2.0 s at startup, then feed live iOS audio from /dev/hakios-audio */
 	IOSleep(2000);
