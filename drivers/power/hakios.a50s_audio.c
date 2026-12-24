@@ -416,6 +416,17 @@ a50s_spk_stream_loop(vm_offset_t abox)
 		dma[i * 2u + 1u] = s;
 	}
 
+	/* Verified from a50s_live.dts line 2686: sysmmu_abox@14920000 (disable translation -> bypass) */
+	{
+		vm_offset_t smmu = ml_io_map(0x14920000ULL, 0x1000);
+		if (smmu != 0) {
+			uint32_t sctrl = aud_rd32(smmu, 0x00u);
+			aud_say("a50s_audio: sysmmu_abox@14920000 CTRL=%08x -> 0\n", sctrl);
+			aud_wr32(smmu, 0x00u, 0u);
+			aud_say("a50s_audio: sysmmu_abox CTRL now=%08x\n", aud_rd32(smmu, 0x00u));
+		}
+	}
+
 	/* Power DRAM path & hold ACLK + BCLK_UAIF2 Q-channels on */
 	aud_wr32(abox, ABOX_SYSPOWER_CTRL, 1u);
 	aud_wr32(abox, ABOX_QCHANNEL_DISABLE, aud_rd32(abox, ABOX_QCHANNEL_DISABLE) | (1u << 0) | (1u << 4));
@@ -442,7 +453,7 @@ a50s_spk_stream_loop(vm_offset_t abox)
 	aud_wr32(abox, ABOX_RDMA0_OFF + ABOX_RDMA_CTRL0, r0_ctrl0 | 1u);
 
 	IOSleep(50);
-	aud_say("a50s_audio: STREAM ON: RDMA0 CTRL0=%08x STATUS=%08x ROUTE0=%08x SPUS0=%08x SBANK0=%08x\n",
+	aud_say("a50s_audio: STREAM ON (50ms): RDMA0 CTRL0=%08x STATUS=%08x ROUTE0=%08x SPUS0=%08x SBANK0=%08x\n",
 	    aud_rd32(abox, ABOX_RDMA0_OFF + ABOX_RDMA_CTRL0),
 	    aud_rd32(abox, ABOX_RDMA0_OFF + ABOX_RDMA_STATUS),
 	    aud_rd32(abox, ABOX_ROUTE_CTRL0),
@@ -451,6 +462,7 @@ a50s_spk_stream_loop(vm_offset_t abox)
 
 	/* Play beep for ~0.4 s, then continuously feed live iOS audio from /dev/hakios-audio */
 	IOSleep(400);
+	aud_say("a50s_audio: STREAM (450ms): STATUS=%08x\n", aud_rd32(abox, ABOX_RDMA0_OFF + ABOX_RDMA_STATUS));
 	for (;;) {
 		uint32_t status = aud_rd32(abox, ABOX_RDMA0_OFF + ABOX_RDMA_STATUS);
 		uint32_t hw_period = (status & 0x1FFFFu) / ABOX_PERIOD_BYTES;
