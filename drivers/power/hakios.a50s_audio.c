@@ -54,12 +54,16 @@
 #define ABOX_SYSPOWER_CTRL      0x0010u
 #define ABOX_QCHANNEL_DISABLE   0x0038u
 #define ABOX_ROUTE_CTRL0        0x0040u
+#define ABOX_ROUTE_CTRL1        0x0044u
 #define ABOX_SPUS_CTRL0         0x0200u
 #define ABOX_SPUS_CTRL1         0x0204u
 #define ABOX_SPUS_SBANK_RDMA0   0x0220u
+#define ABOX_SPUS_SIFS_CNT0     0x0280u
 #define ABOX_SPUS_SIFS_CNT1     0x0284u
+#define ABOX_SPUM_CTRL0         0x0300u
 #define ABOX_UAIF0_OFF          0x0500u
 #define ABOX_UAIF2_OFF          0x0520u
+#define ABOX_UAIF_STATUS_OFF    0x0Cu
 #define ABOX_RDMA0_OFF          0x1000u
 #define ABOX_RDMA_CTRL0         0x00u
 #define ABOX_RDMA_BUF_STR       0x08u
@@ -73,6 +77,7 @@
 
 /* Verified from a50s_live.dts: abox_rmem@0xE9400000 size 0x2800000 */
 #define ABOX_RMEM_PA            0xE9400000ULL
+#define ABOX_MIC_RMEM_PA        0xE9500000ULL
 #define ABOX_RING_BYTES         16384u          /* 8 periods x 512 stereo 16-bit frames */
 #define ABOX_PERIOD_BYTES       2048u           /* 512 frames @ 48 kHz = ~10.67 ms */
 
@@ -467,13 +472,29 @@ a50s_spk_stream_loop(vm_offset_t abox)
 		}
 	}
 
-	/* Start UAIF2 first, then RDMA0 (Samsung order); pulse BUF_UPDATE (bit 29) & check BCLK toggle */
-	aud_wr32(abox, ABOX_UAIF2_OFF, 0x01000015u);   /* master, I2S, SPK_ENABLE (bit 0) */
+	/* Match hakios.exynos_abox.c:855-857 order:
+	 * 1) Configure UAIF0 (mic) + WDMA1 (built-in RT5665 mic -> /dev/hakios-mic)
+	 * 2) Configure RDMA0 BURST_LEN=8 + BUF_UPDATE with ENABLE=0 first
+	 * 3) Start UAIF2 (spk) & UAIF0 (mic), THEN set RDMA0/WDMA1 ENABLE=1
+	 */
+	aud_wr32(abox, ABOX_QCHANNEL_DISABLE,
+	    aud_rd32(abox, ABOX_QCHANNEL_DISABLE) | (1u << 0) | (1u << 2) | (1u << 4));
+	aud_wr32(abox, ABOX_ROUTE_CTRL1, (aud_rd32(abox, ABOX_ROUTE_CTRL1) & ~0xFu) | 8u); /* NSRC0 = UAIF0 */
+	aud_wr32(abox, ABOX_WDMA1_OFF + ABOX_RDMA_BUF_STR, (uint32_t)ABOX_MIC_RMEM_PA);
+	aud_wr32(abox, ABOX_WDMA1_OFF + ABOX_RDMA_BUF_END, (uint32_t)(ABOX_MIC_RMEM_PA + ABOX_RING_BYTES));
+	aud_wr32(abox, ABOX_WDMA1_OFF + ABOX_RDMA_BUF_OFFSET, ABOX_PERIOD_BYTES);
+	aud_wr32(abox, ABOX_WDMA1_OFF + ABOX_RDMA_STR_POINT, (uint32_t)ABOX_MIC_RMEM_PA);
+	aud_wr32(abox, ABOX_WDMA1_OFF + ABOX_RDMA_CTRL0, (8u << 19) | (1u << 29));
+	aud_wr32(abox, ABOX_UAIF0_OFF + 4u, 0x0984F000u);
+	aud_wr32(abox, ABOX_UAIF0_OFF, 0x01000016u);   /* master, I2S, MIC_ENABLE (bit 1) */
+
 	r0_ctrl0 = aud_rd32(abox, ABOX_RDMA0_OFF + ABOX_RDMA_CTRL0);
-	if (((r0_ctrl0 >> 19) & 0xFu) == 0u) {
-		r0_ctrl0 |= (8u << 19);                /* BURST_LEN = 8 */
-	}
-	aud_wr32(abox, ABOX_RDMA0_OFF + ABOX_RDMA_CTRL0, r0_ctrl0 | (1u << 29) | 1u);
+	r0_ctrl0 = (r0_ctrl0 & ~1u) | (8u << 19) | (1u << 29); /* BURST_LEN=8 + BUF_UPDATE, ENABLE=0 */
+	aud_wr32(abox, ABOX_RDMA0_OFF + ABOX_RDMA_CTRL0, r0_ctrl0);
+	aud_wr32(abox, ABOX_UAIF2_OFF, 0x01000015u);   /* master, I2S, SPK_ENABLE (bit 0) */
+	delay(50);
+	aud_wr32(abox, ABOX_RDMA0_OFF + ABOX_RDMA_CTRL0, (r0_ctrl0 & ~(1u << 29)) | 1u);
+	aud_wr32(abox, ABOX_WDMA1_OFF + ABOX_RDMA_CTRL0, (8u << 19) | 1u);
 
 	IOSleep(50);
 	/* Sample GPB2 DAT (0x14A60044) to prove whether BCLK/LRCLK toggle at physical pins */
@@ -486,23 +507,20 @@ a50s_spk_stream_loop(vm_offset_t abox)
 				seen_lo &= d;
 				seen_hi |= d;
 			}
-			aud_say("a50s_audio: GPB2 pins toggled=%x (lo=%x hi=%x) CON=%08x SYSPWR_ST=%08x QCHDIS=%08x\n",
+			aud_say("a50s_audio: GPB2 pins toggled=%x (lo=%x hi=%x) UAIF2_ST=%08x UAIF0_ST=%08x\n",
 			    (seen_lo ^ seen_hi), seen_lo, seen_hi,
-			    aud_rd32(pin2, GPB2_OFF + GPIO_CON),
-			    aud_rd32(abox, ABOX_SYSPOWER_CTRL + 4u),
-			    aud_rd32(abox, ABOX_QCHANNEL_DISABLE));
+			    aud_rd32(abox, ABOX_UAIF2_OFF + ABOX_UAIF_STATUS_OFF),
+			    aud_rd32(abox, ABOX_UAIF0_OFF + ABOX_UAIF_STATUS_OFF));
 		}
 	}
-	aud_say("a50s_audio: STREAM ON (50ms): RDMA0 CTRL0=%08x STATUS=%08x BUF=%08x..%08x OFF=%08x SP=%08x SBACK=%08x ROUTE0=%08x SIFS_CNT1=%08x\n",
+	aud_say("a50s_audio: STREAM ON (50ms): RDMA0=%08x/%08x WDMA1=%08x/%08x SIFS_CNT0=%08x ROUTE0=%08x ROUTE1=%08x\n",
 	    aud_rd32(abox, ABOX_RDMA0_OFF + ABOX_RDMA_CTRL0),
 	    aud_rd32(abox, ABOX_RDMA0_OFF + ABOX_RDMA_STATUS),
-	    aud_rd32(abox, ABOX_RDMA0_OFF + ABOX_RDMA_BUF_STR),
-	    aud_rd32(abox, ABOX_RDMA0_OFF + ABOX_RDMA_BUF_END),
-	    aud_rd32(abox, ABOX_RDMA0_OFF + ABOX_RDMA_BUF_OFFSET),
-	    aud_rd32(abox, ABOX_RDMA0_OFF + ABOX_RDMA_STR_POINT),
-	    aud_rd32(abox, ABOX_RDMA0_OFF + ABOX_RDMA_SBACK_LIMIT),
+	    aud_rd32(abox, ABOX_WDMA1_OFF + ABOX_RDMA_CTRL0),
+	    aud_rd32(abox, ABOX_WDMA1_OFF + ABOX_RDMA_STATUS),
+	    aud_rd32(abox, ABOX_SPUS_SIFS_CNT0),
 	    aud_rd32(abox, ABOX_ROUTE_CTRL0),
-	    aud_rd32(abox, ABOX_SPUS_SIFS_CNT1));
+	    aud_rd32(abox, ABOX_ROUTE_CTRL1));
 
 	/* Play 440 Hz demo beep for ~2.0 s at startup, then feed live iOS audio from /dev/hakios-audio */
 	IOSleep(2000);
