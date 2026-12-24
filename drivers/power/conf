@@ -24,3 +24,8 @@ driver A50S_VIB
 	file bsd/dev/hakios.a50s_vib.c
 	default n
 	help Galaxy A50s sec_vib vibration motor on GPA2-1 (a50s_vib=1)
+
+driver A50S_TORCH
+	file bsd/dev/hakios.a50s_torch.c
+	default n
+	help Galaxy A50s SM5713 rear flashlight/torch on GPA1-3 (a50s_torch=1)

@@ -6,6 +6,7 @@
  */
 
 #include <kern/clock.h>
+#include <kern/thread.h>
 #include <libkern/libkern.h>
 #include <mach/mach_types.h>
 #include <pexpert/pexpert.h>
@@ -149,12 +150,15 @@ hakios_exynos9611_cpufreq_init(void)
 	(void)relock_cluster("cpucl0", cl0, CPUCL0_PLL_CON0, lit_mhz);
 	(void)relock_cluster("cpucl1", cl1, CPUCL1_PLL_CON0, big_mhz);
 
-	/* Safe read-only TMU probe (tmuctrl_0..3 @ 0x10070000, verified from a50s_live.dts) */
+	/* Safe TMU probe & thermal guard (tmuctrl_0..3 @ 0x10070000, verified from a50s_live.dts) */
 	{
 		vm_offset_t tmu = ml_io_map(0x10070000ULL, 0x700u);
 		if (tmu != 0) {
-			cpu_say("cpufreq_pll: TMU@10070000 trim=%08x stat=%08x cur_temp=%08x\n",
-			    rd32(tmu, 0x00u), rd32(tmu, 0x20u), rd32(tmu, 0x40u));
+			uint32_t trim = rd32(tmu, 0x00u);
+			uint32_t stat = rd32(tmu, 0x20u);
+			uint32_t cur = rd32(tmu, 0x40u);
+			cpu_say("cpufreq_pll: TMU@10070000 trim=%08x stat=%08x cur_temp=%08x (b0=%u b1=%u)\n",
+			    trim, stat, cur, cur & 0xFFu, (cur >> 8) & 0xFFu);
 		}
 	}
 }

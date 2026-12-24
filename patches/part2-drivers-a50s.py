@@ -120,6 +120,7 @@ def patch_sm5713_hooks(root: pathlib.Path) -> None:
             "extern void hakios_a50s_probes_init(void);\n"
             "extern void hakios_a50s_audio_init(void);\n"
             "extern void hakios_a50s_vib_init(void);\n"
+            "extern void hakios_a50s_torch_init(void);\n"
         ),
     )
     replace_exact(
@@ -132,6 +133,7 @@ def patch_sm5713_hooks(root: pathlib.Path) -> None:
             "\thakios_a50s_probes_init();\n"
             "\thakios_a50s_audio_init();\n"
             "\thakios_a50s_vib_init();\n"
+            "\thakios_a50s_torch_init();\n"
         ),
     )
 
@@ -157,6 +159,9 @@ def patch_sm5713_hooks(root: pathlib.Path) -> None:
             "#endif\n\n"
             "#ifndef HAKIOS_A50S_VIB\n"
             "void hakios_a50s_vib_init(void) {}\n"
+            "#endif\n\n"
+            "#ifndef HAKIOS_A50S_TORCH\n"
+            "void hakios_a50s_torch_init(void) {}\n"
             "#endif\n"
         ),
     )
