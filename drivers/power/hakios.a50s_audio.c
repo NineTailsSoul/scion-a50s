@@ -232,6 +232,7 @@ fail:
 #define HSI2C_CTL_RXCHON        (1u << 6)
 #define HSI2C_CTL_TXCHON        (1u << 7)
 #define HSI2C_FIFO_CTL          0x04u
+#define HSI2C_TRAILING          0x08u
 #define HSI2C_INT_EN            0x20u
 #define HSI2C_INT_STAT          0x24u
 #define HSI2C_INT_DONE          (1u << 7)
@@ -242,13 +243,18 @@ fail:
 #define HSI2C_RX_EMPTY          (1u << 24)
 #define HSI2C_TX_DATA           0x34u
 #define HSI2C_RX_DATA           0x38u
+#define HSI2C_CONF              0x40u
+#define HSI2C_CONF_AUTO         (1u << 31)
 #define HSI2C_AUTO_CONF         0x44u
 #define HSI2C_AUTO_READ         (1u << 16)
 #define HSI2C_AUTO_STOP         (1u << 17)
 #define HSI2C_AUTO_RUN          (1u << 31)
+#define HSI2C_TIMEOUT           0x48u
 #define HSI2C_TRANS_STATUS      0x50u
 #define HSI2C_MASTER_BUSY       (1u << 17)
 #define HSI2C_ADDR              0x70u
+#define HSI2C_USI_CON           0xC4u
+#define HSI2C_CTL_SW_RST        (1u << 31)
 
 /* Verified from universal9611 rt5510.c / rt5510.h (smart speaker amp @ 0x34) */
 #define RT5510_ADDR             0x34u
@@ -468,10 +474,21 @@ a50s_audio_thread(__unused void *arg, __unused wait_result_t wr)
 	/* Probe & wake Richtek RT5510 speaker amp @ 0x34 over hsi2c_3 (verified from universal9611 rt5510.c) */
 	{
 		uint8_t wake = 0x00u, id[2] = { 0, 0 };
-		uint32_t e_wake = rt5510_wr_bytes(hsi2c3, RT5510_REG_SYSTEM_CTRL, &wake, 1u);
-		uint32_t e_id;
+		uint32_t e_wake, e_id;
 		uint16_t devid;
 
+		/* Match hakios.exynos_hsi2c.c init (keep existing working TIMING_FS1/2/3!) */
+		aud_wr32(hsi2c3, HSI2C_USI_CON, 0u);
+		aud_wr32(hsi2c3, HSI2C_INT_STAT, aud_rd32(hsi2c3, HSI2C_INT_STAT));
+		aud_wr32(hsi2c3, HSI2C_CTL, aud_rd32(hsi2c3, HSI2C_CTL) | HSI2C_CTL_SW_RST);
+		delay(20);
+		aud_wr32(hsi2c3, HSI2C_CTL, aud_rd32(hsi2c3, HSI2C_CTL) & ~HSI2C_CTL_SW_RST);
+		aud_wr32(hsi2c3, HSI2C_CTL, HSI2C_CTL_MASTER);
+		aud_wr32(hsi2c3, HSI2C_TRAILING, 0xFFFFFFu);
+		aud_wr32(hsi2c3, HSI2C_TIMEOUT, aud_rd32(hsi2c3, HSI2C_TIMEOUT) & ~(1u << 31));
+		aud_wr32(hsi2c3, HSI2C_CONF, aud_rd32(hsi2c3, HSI2C_CONF) | HSI2C_CONF_AUTO);
+
+		e_wake = rt5510_wr_bytes(hsi2c3, RT5510_REG_SYSTEM_CTRL, &wake, 1u);
 		delay(500);
 		e_id = e_wake ? e_wake : rt5510_rd_bytes(hsi2c3, RT5510_REG_DEVID, id, 2u);
 		devid = (uint16_t)(((uint16_t)id[0] << 8) | id[1]);
