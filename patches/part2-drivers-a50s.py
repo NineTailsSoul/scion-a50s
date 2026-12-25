@@ -147,6 +147,7 @@ def patch_sm5713_hooks(root: pathlib.Path) -> None:
             "#endif\n\n"
             "#ifndef HAKIOS_SM5713\n"
             "void hakios_sm5713_init(void) {}\n"
+            "bool hakios_sm5713_fled_torch(__unused bool on) { return false; }\n"
             "#endif\n\n"
             "#ifndef HAKIOS_EXYNOS9611_CPUFREQ\n"
             "void hakios_exynos9611_cpufreq_init(void) {}\n"

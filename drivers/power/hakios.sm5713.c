@@ -6,6 +6,7 @@
  */
 
 #include <kern/clock.h>
+#include <kern/locks.h>
 #include <kern/thread.h>
 #include <libkern/libkern.h>
 #include <mach/mach_types.h>
@@ -52,6 +53,8 @@
 
 #define SM5713_CHG_STATUS1  0x0Du
 #define SM5713_CHG_STATUS2  0x0Eu
+#define SM5713_CHG_FLED1CNTL1 0x41u
+#define SM5713_CHG_FLED1CNTL2 0x42u
 
 #define SM5713_FG_DEVICE_ID 0x00u
 #define SM5713_FG_SOC       0x05u
@@ -60,6 +63,8 @@
 #define SM5713_FG_TEMP      0x09u
 
 static vm_offset_t g_cmu, g_pinctrl4, g_i2c1;
+static lck_grp_t *g_sm_lck_grp;
+static lck_mtx_t *g_sm_mtx;
 
 static inline uint32_t rd32(vm_offset_t base, uint32_t off) { return *(volatile uint32_t *)(base + off); }
 static inline void wr32(vm_offset_t base, uint32_t off, uint32_t val) { *(volatile uint32_t *)(base + off) = val; }
@@ -161,8 +166,12 @@ static bool
 sm_read_word(uint8_t addr7, uint8_t reg, uint16_t *out)
 {
 	uint8_t b[2];
+	bool ok;
 
-	if (!i2c_read_bytes(addr7, reg, b, 2)) {
+	if (g_sm_mtx) lck_mtx_lock(g_sm_mtx);
+	ok = i2c_read_bytes(addr7, reg, b, 2);
+	if (g_sm_mtx) lck_mtx_unlock(g_sm_mtx);
+	if (!ok) {
 		return false;
 	}
 	*out = (uint16_t)b[0] | ((uint16_t)b[1] << 8);
@@ -172,7 +181,78 @@ sm_read_word(uint8_t addr7, uint8_t reg, uint16_t *out)
 static bool
 sm_read_byte(uint8_t addr7, uint8_t reg, uint8_t *out)
 {
-	return i2c_read_bytes(addr7, reg, out, 1);
+	bool ok;
+
+	if (g_sm_mtx) lck_mtx_lock(g_sm_mtx);
+	ok = i2c_read_bytes(addr7, reg, out, 1);
+	if (g_sm_mtx) lck_mtx_unlock(g_sm_mtx);
+	return ok;
+}
+
+static bool
+i2c_write_byte(uint8_t addr7, uint8_t reg, uint8_t val)
+{
+	if (!i2c_wait_idle()) {
+		return false;
+	}
+	wr32(g_i2c1, IICCON, IICCON_TX_ACK);
+	wr32(g_i2c1, IICSTAT, IICSTAT_MTX_START);
+	wr32(g_i2c1, IICDS, (uint32_t)(addr7 << 1));
+	wr32(g_i2c1, IICCON, IICCON_TX_ACK);
+	if (!i2c_wait_pend() || (rd32(g_i2c1, IICSTAT) & IICSTAT_NACK)) {
+		i2c_stop_mtx();
+		return false;
+	}
+	wr32(g_i2c1, IICDS, reg);
+	wr32(g_i2c1, IICCON, IICCON_TX_ACK);
+	if (!i2c_wait_pend() || (rd32(g_i2c1, IICSTAT) & IICSTAT_NACK)) {
+		i2c_stop_mtx();
+		return false;
+	}
+	wr32(g_i2c1, IICDS, val);
+	wr32(g_i2c1, IICCON, IICCON_TX_ACK);
+	if (!i2c_wait_pend() || (rd32(g_i2c1, IICSTAT) & IICSTAT_NACK)) {
+		i2c_stop_mtx();
+		return false;
+	}
+	i2c_stop_mtx();
+	return true;
+}
+
+bool hakios_sm5713_fled_torch(bool on);
+bool
+hakios_sm5713_fled_torch(bool on)
+{
+	uint8_t c1 = 0, c2 = 0;
+	bool ok = true;
+
+	if (g_i2c1 == 0) {
+		return false;
+	}
+	if (g_sm_mtx) lck_mtx_lock(g_sm_mtx);
+	if (on) {
+		if (!i2c_read_bytes(SM5713_CHG_ADDR, SM5713_CHG_FLED1CNTL2, &c2, 1)) {
+			ok = false;
+		} else {
+			c2 = (uint8_t)((c2 & ~(0x7u << 4)) | (0x4u << 4)); /* torch-brightness = 0x04 */
+			ok = i2c_write_byte(SM5713_CHG_ADDR, SM5713_CHG_FLED1CNTL2, c2);
+		}
+		if (ok && i2c_read_bytes(SM5713_CHG_ADDR, SM5713_CHG_FLED1CNTL1, &c1, 1)) {
+			c1 = (uint8_t)((c1 & ~0x3u) | 0x3u); /* FLED_MODE_EXTERNAL */
+			ok = i2c_write_byte(SM5713_CHG_ADDR, SM5713_CHG_FLED1CNTL1, c1);
+		} else {
+			ok = false;
+		}
+	} else {
+		if (i2c_read_bytes(SM5713_CHG_ADDR, SM5713_CHG_FLED1CNTL1, &c1, 1)) {
+			c1 = (uint8_t)(c1 & ~0x3u); /* FLED_MODE_OFF */
+			ok = i2c_write_byte(SM5713_CHG_ADDR, SM5713_CHG_FLED1CNTL1, c1);
+		} else {
+			ok = false;
+		}
+	}
+	if (g_sm_mtx) lck_mtx_unlock(g_sm_mtx);
+	return ok;
 }
 
 static void
@@ -216,6 +296,8 @@ sm5713_thread(__unused void *arg, __unused wait_result_t wr)
 		thread_terminate(current_thread());
 		return;
 	}
+	g_sm_lck_grp = lck_grp_alloc_init("sm5713", LCK_GRP_ATTR_NULL);
+	g_sm_mtx = lck_mtx_alloc_init(g_sm_lck_grp, LCK_ATTR_NULL);
 	sm5713_hw_init();
 	if (!sm_read_word(SM5713_FG_ADDR, SM5713_FG_DEVICE_ID, &dev_id)) {
 		sm_say("sm5713: FG probe failed on i2c_1 (0x71)\n");

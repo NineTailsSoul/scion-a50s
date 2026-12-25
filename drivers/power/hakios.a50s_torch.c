@@ -25,6 +25,7 @@
 
 static vm_offset_t torch_pin_base;
 static bool torch_on;
+extern bool hakios_sm5713_fled_torch(bool on);
 
 static inline uint32_t torch_rd32(uint32_t o) { return *(volatile uint32_t *)(torch_pin_base + o); }
 static inline void torch_wr32(uint32_t o, uint32_t v) { *(volatile uint32_t *)(torch_pin_base + o) = v; }
@@ -52,11 +53,14 @@ torch_set(bool on)
 	}
 	dat = torch_rd32(GPA1_OFF + GPIO_DAT);
 	if (on) {
+		(void)hakios_sm5713_fled_torch(true);
 		dat |= (1u << TORCH_PIN);
+		torch_wr32(GPA1_OFF + GPIO_DAT, dat);
 	} else {
 		dat &= ~(1u << TORCH_PIN);
+		torch_wr32(GPA1_OFF + GPIO_DAT, dat);
+		(void)hakios_sm5713_fled_torch(false);
 	}
-	torch_wr32(GPA1_OFF + GPIO_DAT, dat);
 	torch_on = on;
 }
 
