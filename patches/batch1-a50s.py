@@ -78,8 +78,8 @@ def patch_inject_sb_cc_fit(sb_c: pathlib.Path) -> None:
     )
     replace_exact(
         sb_c,
-        "static void\ncontrol_center_fades(const char *arguments)\n",
-        hook_code + "static void\ncontrol_center_fades(const char *arguments)\n",
+        "static void\nhome_screen_layout(void)\n",
+        hook_code + "static void\nhome_screen_layout(void)\n",
     )
     replace_exact(
         sb_c,
