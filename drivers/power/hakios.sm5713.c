@@ -53,6 +53,8 @@
 
 #define SM5713_CHG_STATUS1  0x0Du
 #define SM5713_CHG_STATUS2  0x0Eu
+#define SM5713_CHG_CNTL2    0x14u
+#define SM5713_CHG_BSTCNTL1 0x23u
 #define SM5713_CHG_FLED1CNTL1 0x41u
 #define SM5713_CHG_FLED1CNTL2 0x42u
 
@@ -219,11 +221,20 @@ i2c_write_byte(uint8_t addr7, uint8_t reg, uint8_t val)
 	return true;
 }
 
+bool hakios_sm5713_is_ready(void);
+bool
+hakios_sm5713_is_ready(void)
+{
+	return g_i2c1 != 0;
+}
+
 bool hakios_sm5713_fled_torch(bool on);
 bool
 hakios_sm5713_fled_torch(bool on)
 {
-	uint8_t c1 = 0, c2 = 0;
+	static uint8_t saved_cntl2;
+	static bool have_saved_cntl2;
+	uint8_t c1 = 0, c2 = 0, cntl2 = 0, bst = 0, st1 = 0;
 	bool ok = true;
 
 	if (g_i2c1 == 0) {
@@ -231,6 +242,22 @@ hakios_sm5713_fled_torch(bool on)
 	}
 	if (g_sm_mtx) lck_mtx_lock(g_sm_mtx);
 	if (on) {
+		(void)i2c_read_bytes(SM5713_CHG_ADDR, SM5713_CHG_STATUS1, &st1, 1);
+		if (i2c_read_bytes(SM5713_CHG_ADDR, SM5713_CHG_CNTL2, &cntl2, 1)) {
+			if (!have_saved_cntl2) {
+				saved_cntl2 = cntl2;
+				have_saved_cntl2 = true;
+			}
+			/* VBUS=0 -> OP_MODE_FLASH_BOOST (0x8), VBUS=1 -> OP_MODE_CHG_ON_VBUS (0x5) */
+			if ((st1 & 0x01u) == 0) {
+				if (i2c_read_bytes(SM5713_CHG_ADDR, SM5713_CHG_BSTCNTL1, &bst, 1)) {
+					bst = (uint8_t)((bst & ~0xFu) | 0x1u); /* BSTOUT_4500mV */
+					(void)i2c_write_byte(SM5713_CHG_ADDR, SM5713_CHG_BSTCNTL1, bst);
+				}
+				cntl2 = (uint8_t)((cntl2 & ~0xFu) | 0x8u);
+				(void)i2c_write_byte(SM5713_CHG_ADDR, SM5713_CHG_CNTL2, cntl2);
+			}
+		}
 		if (!i2c_read_bytes(SM5713_CHG_ADDR, SM5713_CHG_FLED1CNTL2, &c2, 1)) {
 			ok = false;
 		} else {
@@ -249,6 +276,10 @@ hakios_sm5713_fled_torch(bool on)
 			ok = i2c_write_byte(SM5713_CHG_ADDR, SM5713_CHG_FLED1CNTL1, c1);
 		} else {
 			ok = false;
+		}
+		if (have_saved_cntl2) {
+			(void)i2c_write_byte(SM5713_CHG_ADDR, SM5713_CHG_CNTL2, saved_cntl2);
+			have_saved_cntl2 = false;
 		}
 	}
 	if (g_sm_mtx) lck_mtx_unlock(g_sm_mtx);

@@ -25,6 +25,7 @@
 
 static vm_offset_t torch_pin_base;
 static bool torch_on;
+extern bool hakios_sm5713_is_ready(void);
 extern bool hakios_sm5713_fled_torch(bool on);
 
 static inline uint32_t torch_rd32(uint32_t o) { return *(volatile uint32_t *)(torch_pin_base + o); }
@@ -140,7 +141,11 @@ a50s_torch_thread(__unused void *arg, __unused wait_result_t wr)
 	if (major >= 0) {
 		(void)devfs_make_node(makedev(major, 0), DEVFS_CHAR, UID_ROOT, GID_WHEEL, 0666, "hakios-torch");
 	}
-	torch_say("a50s_torch: GPA1-3 ready (/dev/hakios-torch), blinking 150 ms self-test\n");
+	for (int i = 0; i < 20 && !hakios_sm5713_is_ready(); i++) {
+		IOSleep(100);
+	}
+	torch_say("a50s_torch: GPA1-3 ready (/dev/hakios-torch), sm5713=%d, blinking 150 ms self-test\n",
+	    hakios_sm5713_is_ready() ? 1 : 0);
 	torch_set(true);
 	IOSleep(150);
 	torch_set(false);
