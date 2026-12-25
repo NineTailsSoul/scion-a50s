@@ -31,6 +31,12 @@ def main() -> int:
 
     replace_exact(
         sd_c,
+        "#include <pexpert/pexpert.h>\n",
+        "#include <pexpert/pexpert.h>\n#include <sys/hakios.exynos_soc.h>\n",
+    )
+
+    replace_exact(
+        sd_c,
         (
             "#define SD_PHYS         0x11500000      /* dwmmc2 (DT reg 0x11500000 + 0x2000) */\n"
             "#define CMU_TOP_PAGE    0x1a242000      /* GATE_CLKCMU_FSYS1_MMC_CARD at +0x070 */\n"

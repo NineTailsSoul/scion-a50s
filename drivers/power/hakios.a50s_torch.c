@@ -73,20 +73,40 @@ torch_close(__unused dev_t dev, __unused int flags, __unused int devtype, __unus
 }
 
 static int
+torch_read(__unused dev_t dev, struct uio *uio, __unused int ioflag)
+{
+	uint32_t level = torch_on ? 1000u : 0u;
+
+	if (uio_resid(uio) < (user_ssize_t)sizeof(level)) {
+		return EINVAL;
+	}
+	return uiomove((caddr_t)&level, sizeof(level), uio);
+}
+
+static int
 torch_write(__unused dev_t dev, struct uio *uio, __unused int ioflag)
 {
+	if (uio_resid(uio) == (user_ssize_t)sizeof(uint32_t)) {
+		uint32_t level = 0;
+		int err = uiomove((caddr_t)&level, sizeof(level), uio);
+		if (err != 0) {
+			return err;
+		}
+		torch_set(level > 0);
+		return 0;
+	}
 	char c = '0';
 	int err = uiomove(&c, 1, uio);
 
 	if (err != 0) {
 		return err;
 	}
-	torch_set(c != '0' && c != '\n' && c != '\r');
+	torch_set(c != '0' && c != '\n' && c != '\r' && c != '\0');
 	return 0;
 }
 
 static const struct cdevsw torch_cdevsw = {
-	.d_open = torch_open, .d_close = torch_close, .d_read = eno_rdwrt, .d_write = torch_write,
+	.d_open = torch_open, .d_close = torch_close, .d_read = torch_read, .d_write = torch_write,
 	.d_ioctl = eno_ioctl, .d_stop = eno_stop, .d_reset = eno_reset, .d_select = eno_select,
 	.d_mmap = eno_mmap, .d_strategy = eno_strat, .d_type = 0
 };
