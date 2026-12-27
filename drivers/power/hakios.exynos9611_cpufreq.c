@@ -108,6 +108,7 @@ relock_cluster(const char *name, vm_offset_t cmu, uint32_t con0_off, uint32_t ta
 static vm_offset_t g_cl0, g_cl1, tmu_base;
 static uint32_t g_lit_max = 1742, g_big_max = 2080;
 static int g_tmu_max_c = 0;
+SYSCTL_DECL(_kern_hakios);
 SYSCTL_INT(_kern_hakios, OID_AUTO, tmu_c, CTLFLAG_RD | CTLFLAG_LOCKED, &g_tmu_max_c, 0, "Exynos 9611 TMU max temp C");
 
 static int

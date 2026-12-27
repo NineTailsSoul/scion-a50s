@@ -32,7 +32,7 @@ def main() -> int:
     replace_exact(
         sd_c,
         "#include <pexpert/pexpert.h>\n",
-        "#include <pexpert/pexpert.h>\n#include <sys/hakios.exynos_soc.h>\n#include <sys/hakios.log.h>\n",
+        "#include <pexpert/pexpert.h>\n#include <sys/hakios.exynos_soc.h>\n#include <sys/hakios.xnu.h>\n#include <sys/hakios.log.h>\n",
     )
 
     replace_exact(
