@@ -153,8 +153,8 @@ set_cluster_opp(const char *name, vm_offset_t cmu, uint32_t con0_off, uint8_t pm
 static void
 cpufreq_gov_thread(__unused void *arg, __unused wait_result_t wr)
 {
-	/* Level: 0 = full, 1 = warm (>=75 C), 2 = sleep or hot (>=85 C) */
-	int level = 0;
+	/* Level: 0 = full, 1 = warm (>=78 C), 2 = sleep or hot (>=85 C) */
+	int level = 0, cool_ticks = 0;
 	uint32_t cur_lit = g_lit_max, cur_big = g_big_max;
 
 	for (;;) {
@@ -171,10 +171,23 @@ cpufreq_gov_thread(__unused void *arg, __unused wait_result_t wr)
 		int want = level;
 		if (asleep || max_c >= 85) {
 			want = 2;
-		} else if (max_c >= 75) {
+			cool_ticks = 0;
+		} else if (max_c >= 78) {
 			want = (level == 2 && max_c < 80) ? 1 : (level == 0 ? 1 : level);
+			cool_ticks = 0;
 		} else if (max_c < 70) {
-			want = 0;
+			if (level == 2 && !asleep) {
+				/* Immediate wake from panel_sleep when cool */
+				want = 0;
+				cool_ticks = 0;
+			} else if (level == 1) {
+				if (++cool_ticks >= 5) {
+					want = 0;
+					cool_ticks = 0;
+				}
+			}
+		} else {
+			cool_ticks = 0;
 		}
 		if (want != level) {
 			uint32_t target_lit = (want == 2) ? 702u : (want == 1) ? 1456u : g_lit_max;

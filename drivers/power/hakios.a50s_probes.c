@@ -189,10 +189,31 @@ a50s_probes_thread(__unused void *arg, __unused wait_result_t wr)
 
 	/* 3. Safe read-only SHUB (contexthub / ssp_sensor) CMU clock probe @ 0x11000000 */
 	{
-		vm_offset_t shub = ml_io_map(0x11000000ULL, 0x1000);
+		vm_offset_t shub = ml_io_map(0x11000000ULL, 0x4000);
 		if (shub != 0) {
-			pr_say("probe: shub_cmu@11000000: +0x0100=0x%08x +0x2000=0x%08x\n",
-			    rd32(shub, 0x0100u), rd32(shub, 0x2000u));
+			pr_say("probe: shub_cmu@11000000: +0x0100=0x%08x +0x2000=0x%08x +0x3010=0x%08x\n",
+			    rd32(shub, 0x0100u), rd32(shub, 0x2000u), rd32(shub, 0x3010u));
+		}
+	}
+
+	/* 4. Extended CHUB (contexthub@11980000) probe when shub_probe=1 */
+	{
+		uint32_t shub_en = 0;
+		if (PE_parse_boot_argn("shub_probe", &shub_en, sizeof(shub_en)) && shub_en != 0) {
+			vm_offset_t pmu_chub = ml_io_map(0x11863000ULL, 0x1000);
+			vm_offset_t mbox = ml_io_map(0x11980000ULL, 0x1000);
+			vm_offset_t sram = ml_io_map(0x11200000ULL, 0x30000);
+			uint32_t rst = pmu_chub ? rd32(pmu_chub, 0xD20u) : 0xDEADu;
+			pr_say("probe: chub_reset@11863d20=0x%08x\n", rst);
+			if (mbox) {
+				pr_say("probe: chub_mbox@11980000: MCUCTRL=0x%08x INTGR0=0x%08x INTSR0=0x%08x ISSR0=0x%08x ISSR1=0x%08x\n",
+				    rd32(mbox, 0x00u), rd32(mbox, 0x08u), rd32(mbox, 0x10u),
+				    rd32(mbox, 0x80u), rd32(mbox, 0x84u));
+			}
+			if (sram) {
+				pr_say("probe: chub_sram@11200000: bl[0]=0x%08x os[0]=0x%08x ipc[0]=0x%08x ipc[4]=0x%08x\n",
+				    rd32(sram, 0x0000u), rd32(sram, 0x1000u), rd32(sram, 0x29400u), rd32(sram, 0x29404u));
+			}
 		}
 	}
 
@@ -203,10 +224,12 @@ void hakios_a50s_probes_init(void);
 void
 hakios_a50s_probes_init(void)
 {
-	uint32_t en = 0;
+	uint32_t en = 0, shub_en = 0;
 	thread_t t;
 
-	if (!PE_parse_boot_argn("a50s_probes", &en, sizeof(en)) || en == 0) {
+	(void)PE_parse_boot_argn("a50s_probes", &en, sizeof(en));
+	(void)PE_parse_boot_argn("shub_probe", &shub_en, sizeof(shub_en));
+	if (en == 0 && shub_en == 0) {
 		return;
 	}
 	if (kernel_thread_start(a50s_probes_thread, NULL, &t) == KERN_SUCCESS) {
