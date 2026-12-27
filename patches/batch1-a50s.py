@@ -30,70 +30,23 @@ def patch_loader_torch(loader_c: pathlib.Path) -> None:
     )
 
 
-def patch_inject_sb_cc_fit(sb_c: pathlib.Path) -> None:
+def patch_inject_sb_torch_mg(sb_c: pathlib.Path) -> None:
     hook_code = (
-        "static void (*original_cc_layout_subviews)(id, SEL);\n"
-        "\n"
         "static void\n"
-        "cc_fit_layout_subviews(id self, SEL selector)\n"
+        "a50s_torch_mg_check(void)\n"
         "{\n"
-        "\tstatic bool logged = false;\n"
-        "\toriginal_cc_layout_subviews(self, selector);\n"
-        "\tif (screen_width != 1080 || screen_scale != 3) {\n"
+        "\tif (!scion_boot_arg_is(\"a50s_torch\", \"1\")) {\n"
         "\t\treturn;\n"
         "\t}\n"
-        "\tid view = SEND(id, self, \"view\");\n"
-        "\tif (view == NULL) {\n"
-        "\t\treturn;\n"
-        "\t}\n"
-        "\tCGRect bounds = ((CGRect (*)(id, SEL))objc_msgSend)(view, sel_registerName(\"bounds\"));\n"
-        "\tCGPoint center = ((CGPoint (*)(id, SEL))objc_msgSend)(view, sel_registerName(\"center\"));\n"
-        "\tCGAffineTransform xf = CGAffineTransformMakeScale(0.96, 0.96);\n"
-        "\t((void (*)(id, SEL, CGAffineTransform))objc_msgSend)(view, sel_registerName(\"setTransform:\"), xf);\n"
-        "\tcenter.x = 180.0;\n"
-        "\t((void (*)(id, SEL, CGPoint))objc_msgSend)(view, sel_registerName(\"setCenter:\"), center);\n"
-        "\tif (!logged) {\n"
-        "\t\tlogged = true;\n"
-        "\t\tsay(\"hakios: Control Center: cc_fit=1 scaled %s (bounds %.1fx%.1f) 0.96x centered at x=180\\n\",\n"
-        "\t\t    object_getClassName(view), bounds.size.width, bounds.size.height);\n"
-        "\t}\n"
-        "}\n"
-        "\n"
-        "static bool cc_fit_hooked;\n"
-        "\n"
-        "static void\n"
-        "cc_fit_try_hook(void)\n"
-        "{\n"
-        "\tif (cc_fit_hooked) {\n"
-        "\t\treturn;\n"
-        "\t}\n"
-        "\tClass cls = objc_getClass(\"CCUIModuleCollectionViewController\");\n"
-        "\tMethod m = cls != Nil ? class_getInstanceMethod(cls, sel_registerName(\"viewDidLayoutSubviews\")) : NULL;\n"
-        "\tif (m == NULL) {\n"
-        "\t\treturn;\n"
-        "\t}\n"
-        "\tcc_fit_hooked = true;\n"
-        "\toriginal_cc_layout_subviews = (void (*)(id, SEL))method_getImplementation(m);\n"
-        "\tmethod_setImplementation(m, (IMP)cc_fit_layout_subviews);\n"
-        "\tsay(\"hakios: Control Center: cc_fit=1 hooked CCUIModuleCollectionViewController for 1080px width\\n\");\n"
-        "}\n"
-        "\n"
-        "static void\n"
-        "cc_fit_image_added(__unused const struct mach_header *mh, __unused intptr_t slide_arg)\n"
-        "{\n"
-        "\tcc_fit_try_hook();\n"
-        "}\n"
-        "\n"
-        "static void\n"
-        "control_center_fit(void)\n"
-        "{\n"
-        "\tif (!scion_boot_arg_is(\"cc_fit\", \"1\") || screen_width != 1080 || screen_scale != 3) {\n"
-        "\t\treturn;\n"
-        "\t}\n"
-        "\tcc_fit_try_hook();\n"
-        "\tif (!cc_fit_hooked) {\n"
-        "\t\t_dyld_register_func_for_add_image(cc_fit_image_added);\n"
-        "\t\tsay(\"hakios: Control Center: cc_fit=1 waiting for ControlCenterUI\\n\");\n"
+        "\tvoid *gestalt = dlopen(\"/usr/lib/libMobileGestalt.dylib\", RTLD_LAZY);\n"
+        "\tBOOL (*mg_bool)(CFStringRef) = gestalt != NULL ? (BOOL (*)(CFStringRef))dlsym(gestalt, \"MGGetBoolAnswer\") : NULL;\n"
+        "\tBOOL has_cap = mg_bool != NULL ? mg_bool(CFSTR(\"CameraFlashCapability\")) : NO;\n"
+        "\tsay(\"hakios: torch: MGGetBoolAnswer(CameraFlashCapability)=%d\\n\", (int)has_cap);\n"
+        "\tif (!has_cap) {\n"
+        "\t\tconst char *cache = \"/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.mobilegestaltcache/Library/Caches/com.apple.MobileGestalt.plist\";\n"
+        "\t\tif (unlink(cache) == 0) {\n"
+        "\t\t\tsay(\"hakios: torch: removed stale MobileGestalt cache (%s)\\n\", cache);\n"
+        "\t\t}\n"
         "\t}\n"
         "}\n\n"
     )
@@ -105,7 +58,7 @@ def patch_inject_sb_cc_fit(sb_c: pathlib.Path) -> None:
     replace_exact(
         sb_c,
         "\t\tcontrol_center_fades(scion_boot_line());\n",
-        "\t\tcontrol_center_fades(scion_boot_line());\n\t\tcontrol_center_fit();\n",
+        "\t\tcontrol_center_fades(scion_boot_line());\n\t\ta50s_torch_mg_check();\n",
     )
 
 
@@ -154,9 +107,9 @@ def main() -> int:
 
     root = pathlib.Path(sys.argv[1])
     patch_loader_torch(root / "xnuloader" / "loader.c")
-    patch_inject_sb_cc_fit(root / "userland" / "src" / "inject_sb.c")
+    patch_inject_sb_torch_mg(root / "userland" / "src" / "inject_sb.c")
     patch_poweroff_safe(root / "drivers" / "power" / "exynos" / "hakios.exynos_poweroff.c")
-    print(f"Patched {root} for A50s Batch 1 (a50s_torch loader, cc_fit=1, ui_poweroff)")
+    print(f"Patched {root} for A50s Batch 1/2 (a50s_torch loader + MG cache check, ui_poweroff)")
     return 0
 
 

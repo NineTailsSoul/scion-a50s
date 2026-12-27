@@ -13,7 +13,10 @@
 #include <sys/hakios.exynos_acpm.h>
 #include <sys/hakios.log.h>
 #include <sys/hakios.xnu.h>
+#include <sys/sysctl.h>
 #include <sys/systm.h>
+
+extern bool hakios_s6e3ha8_is_asleep(void);
 
 #define CMU_CPUCL0_PA       0x10900000ULL
 #define CMU_CPUCL1_PA       0x10800000ULL
@@ -102,11 +105,97 @@ relock_cluster(const char *name, vm_offset_t cmu, uint32_t con0_off, uint32_t ta
 	return true;
 }
 
+static vm_offset_t g_cl0, g_cl1, tmu_base;
+static uint32_t g_lit_max = 1742, g_big_max = 2080;
+static int g_tmu_max_c = 0;
+SYSCTL_INT(_kern_hakios, OID_AUTO, tmu_c, CTLFLAG_RD | CTLFLAG_LOCKED, &g_tmu_max_c, 0, "Exynos 9611 TMU max temp C");
+
+static int
+tmu_read_c(vm_offset_t tmu, int idx)
+{
+	uint32_t trim_off = (idx < 8) ? (uint32_t)(idx * 4) : (uint32_t)(0x400 + (idx - 8) * 4);
+	uint32_t trim = rd32(tmu, trim_off);
+	uint32_t cur_off = (idx < 2) ? 0x40u : (idx < 5) ? 0x44u : 0x48u;
+	uint32_t shift = (idx < 2) ? (uint32_t)(idx * 9) : (uint32_t)((idx - 2) * 9);
+	uint32_t cur = (rd32(tmu, cur_off) >> shift) & 0x1FFu;
+	int e1 = (int)(trim & 0x1FFu);
+	int e2 = (int)((trim >> 9) & 0x1FFu);
+	int cal = (int)((trim >> 23) & 1u);
+
+	if (cal && e2 > e1) {
+		return ((int)cur - e1) * (85 - 25) / (e2 - e1) + 25;
+	}
+	return (int)cur - e1 + 25;
+}
+
+static bool
+set_cluster_opp(const char *name, vm_offset_t cmu, uint32_t con0_off, uint8_t pmic_reg,
+    uint8_t volt_code, uint32_t mhz, uint32_t cur_mhz)
+{
+	if (mhz > cur_mhz) {
+		if (hakios_acpm_pmic_write(1, pmic_reg, volt_code) != 0) {
+			return false;
+		}
+		delay(150);
+		return relock_cluster(name, cmu, con0_off, mhz);
+	} else if (mhz < cur_mhz) {
+		if (!relock_cluster(name, cmu, con0_off, mhz)) {
+			return false;
+		}
+		delay(50);
+		(void)hakios_acpm_pmic_write(1, pmic_reg, volt_code);
+		return true;
+	}
+	return true;
+}
+
+static void
+cpufreq_gov_thread(__unused void *arg, __unused wait_result_t wr)
+{
+	/* Level: 0 = full, 1 = warm (>=75 C), 2 = sleep or hot (>=85 C) */
+	int level = 0;
+	uint32_t cur_lit = g_lit_max, cur_big = g_big_max;
+
+	for (;;) {
+		IOSleep(1000);
+		int max_c = 0;
+		if (tmu_base != 0) {
+			for (int i = 0; i < 4; i++) {
+				int c = tmu_read_c(tmu_base, i);
+				if (c > max_c) max_c = c;
+			}
+			g_tmu_max_c = max_c;
+		}
+		bool asleep = hakios_s6e3ha8_is_asleep();
+		int want = level;
+		if (asleep || max_c >= 85) {
+			want = 2;
+		} else if (max_c >= 75) {
+			want = (level == 2 && max_c < 80) ? 1 : (level == 0 ? 1 : level);
+		} else if (max_c < 70) {
+			want = 0;
+		}
+		if (want != level) {
+			uint32_t target_lit = (want == 2) ? 702u : (want == 1) ? 1456u : g_lit_max;
+			uint8_t  v_lit      = (want == 2) ? 0x3Eu : (want == 1) ? 0x66u : 0x7Fu;
+			uint32_t target_big = (want == 2) ? 936u : (want == 1) ? 1456u : g_big_max;
+			uint8_t  v_big      = (want == 2) ? 0x3Eu : (want == 1) ? 0x52u : 0x7Eu;
+			(void)set_cluster_opp("cpucl0", g_cl0, CPUCL0_PLL_CON0, S2MPU09_B3OUT, v_lit, target_lit, cur_lit);
+			(void)set_cluster_opp("cpucl1", g_cl1, CPUCL1_PLL_CON0, S2MPU09_B2OUT, v_big, target_big, cur_big);
+			cur_lit = target_lit;
+			cur_big = target_big;
+			level = want;
+			cpu_say("cpufreq_gov: level=%d (%s, max=%d C) -> cl0=%u MHz, cl1=%u MHz\n",
+			    level, asleep ? "panel_sleep" : "thermal", max_c, cur_lit, cur_big);
+		}
+	}
+}
+
 void hakios_exynos9611_cpufreq_init(void);
 void
 hakios_exynos9611_cpufreq_init(void)
 {
-	uint32_t en = 0, lit_mhz = 1742, big_mhz = 2080;
+	uint32_t en = 0, gov = 0, lit_mhz = 1742, big_mhz = 2080;
 	uint8_t b2 = 0, b3 = 0;
 	vm_offset_t cl0, cl1;
 
@@ -150,15 +239,32 @@ hakios_exynos9611_cpufreq_init(void)
 	(void)relock_cluster("cpucl0", cl0, CPUCL0_PLL_CON0, lit_mhz);
 	(void)relock_cluster("cpucl1", cl1, CPUCL1_PLL_CON0, big_mhz);
 
-	/* Safe TMU probe & thermal guard (tmuctrl_0..3 @ 0x10070000, verified from a50s_live.dts) */
-	{
-		vm_offset_t tmu = ml_io_map(0x10070000ULL, 0x700u);
-		if (tmu != 0) {
-			uint32_t trim = rd32(tmu, 0x00u);
-			uint32_t stat = rd32(tmu, 0x20u);
-			uint32_t cur = rd32(tmu, 0x40u);
-			cpu_say("cpufreq_pll: TMU@10070000 trim=%08x stat=%08x cur_temp=%08x (b0=%u b1=%u)\n",
-			    trim, stat, cur, cur & 0xFFu, (cur >> 8) & 0xFFu);
+	/* Safe TMU probe & thermal guard (tmuctrl_0..3 @ 0x10070000, verified from a50s_live.dts + exynos_tmu.c) */
+	tmu_base = ml_io_map(0x10070000ULL, 0x700u);
+	if (tmu_base != 0) {
+		int t[4];
+		for (int i = 0; i < 4; i++) {
+			t[i] = tmu_read_c(tmu_base, i);
+			if (t[i] > g_tmu_max_c) {
+				g_tmu_max_c = t[i];
+			}
+		}
+		cpu_say("cpufreq_pll: TMU@10070000 calibrated C: s0=%d s1=%d s2=%d s3=%d (max=%d C)\n",
+		    t[0], t[1], t[2], t[3], g_tmu_max_c);
+	}
+
+	sysctl_register_oid(&sysctl__kern_hakios_tmu_c);
+
+	(void)PE_parse_boot_argn("cpufreq_gov", &gov, sizeof(gov));
+	if (gov != 0) {
+		g_cl0 = cl0;
+		g_cl1 = cl1;
+		g_lit_max = lit_mhz;
+		g_big_max = big_mhz;
+		thread_t th;
+		if (kernel_thread_start(cpufreq_gov_thread, NULL, &th) == KERN_SUCCESS) {
+			thread_deallocate(th);
+			cpu_say("cpufreq_gov=1: thermal throttle (75/85 C) + panel_sleep clock drop enabled\n");
 		}
 	}
 }

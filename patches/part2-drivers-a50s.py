@@ -164,6 +164,9 @@ def patch_sm5713_hooks(root: pathlib.Path) -> None:
             "#endif\n\n"
             "#ifndef HAKIOS_A50S_TORCH\n"
             "void hakios_a50s_torch_init(void) {}\n"
+            "#endif\n\n"
+            "#ifndef HAKIOS_S6E3HA8\n"
+            "bool hakios_s6e3ha8_is_asleep(void) { return false; }\n"
             "#endif\n"
         ),
     )

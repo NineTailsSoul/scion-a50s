@@ -97,19 +97,11 @@ def main() -> int:
         ),
     )
 
-    # 3. Apply EA8076 brightness on wake in hakios_s6e3ha8_power()
+    # 3. Expose panel_asleep getter for cpufreq_gov=1 screen-off clock drop
     replace_exact(
         panel_c,
-        (
-            "\t\tif (level >= 0) {\n"
-            "\t\t\t(void)panel_set(level);         /* (logs itself) */\n"
-            "\t\t}\n"
-        ),
-        (
-            "\t\tif (level >= 0) {\n"
-            "\t\t\t(void)panel_set(level);         /* (logs itself) */\n"
-            "\t\t}\n"
-        ),
+        "static bool panel_asleep;\n",
+        "static bool panel_asleep;\nbool hakios_s6e3ha8_is_asleep(void);\nbool hakios_s6e3ha8_is_asleep(void) { return panel_asleep; }\n",
     )
 
     print(f"Patched {panel_c} for EA8076 OLED sleep/wake on DSIM0")

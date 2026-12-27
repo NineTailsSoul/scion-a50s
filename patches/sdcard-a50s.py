@@ -32,7 +32,7 @@ def main() -> int:
     replace_exact(
         sd_c,
         "#include <pexpert/pexpert.h>\n",
-        "#include <pexpert/pexpert.h>\n#include <sys/hakios.exynos_soc.h>\n",
+        "#include <pexpert/pexpert.h>\n#include <sys/hakios.exynos_soc.h>\n#include <sys/hakios.log.h>\n",
     )
 
     replace_exact(
@@ -81,6 +81,25 @@ def main() -> int:
             "\tg_top = sd_gate(top, SD_GATE_TOP_OFF, sd_mode >= 2);\n"
             "\tg_aclk = sd_gate(fsys1, SD_GATE_ACLK_OFF, sd_mode >= 2);\n"
             "\tg_sdclk = sd_gate(fsys1, SD_GATE_SDCLK_OFF, sd_mode >= 2);\n"
+        ),
+    )
+
+    replace_exact(
+        sd_c,
+        (
+            "\tprintf(\"sdcard: sdcard=%u: card detect GPA1 DAT %#x (%s); gates top %#x, FSYS1 ACLK %#x SDCLKIN %#x%s\\n\", sd_mode, cd,\n"
+            "\t    card ? \"a card\" : \"no card\", g_top, g_aclk, g_sdclk, sd_mode >= 2 ? \" (forced on where they were not)\" : \"\");\n"
+        ),
+        (
+            "\t{\n"
+            "\t\tchar sd_log[200];\n"
+            "\t\tsnprintf(sd_log, sizeof(sd_log),\n"
+            "\t\t    \"sdcard: sdcard=%u: card detect GPA2 DAT %#x (%s); gates top %#x, FSYS1 ACLK %#x SDCLKIN %#x%s\\n\",\n"
+            "\t\t    sd_mode, cd, card ? \"a card\" : \"no card\", g_top, g_aclk, g_sdclk,\n"
+            "\t\t    sd_mode >= 2 ? \" (forced on where they were not)\" : \"\");\n"
+            "\t\tprintf(\"%s\", sd_log);\n"
+            "\t\tloader_log_line(sd_log);\n"
+            "\t}\n"
         ),
     )
 
