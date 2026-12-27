@@ -254,8 +254,6 @@ hakios_exynos9611_cpufreq_init(void)
 		    t[0], t[1], t[2], t[3], g_tmu_max_c);
 	}
 
-	sysctl_register_oid(&sysctl__kern_hakios_tmu_c);
-
 	(void)PE_parse_boot_argn("cpufreq_gov", &gov, sizeof(gov));
 	if (gov != 0) {
 		g_cl0 = cl0;
