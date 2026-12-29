@@ -23,6 +23,7 @@
 #include <sys/hakios.xnu.h>
 #include <sys/systm.h>
 #include <sys/uio.h>
+#include <sys/vnode.h>
 
 #define CHUB_MBOX_PA        0x11980000ULL
 #define CHUB_SRAM_PA        0x11200000ULL
