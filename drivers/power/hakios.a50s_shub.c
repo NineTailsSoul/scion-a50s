@@ -236,33 +236,42 @@ a50s_shub_thread(__unused void *arg, __unused wait_result_t wr)
 		vm_offset_t pmu_rst = ml_io_map(CHUB_PMU_RST_PA, 0x1000);
 		vm_offset_t cmu_qch = ml_io_map(CHUB_CMU_QCH_PA, 0x1000);
 		if (pmu_rst && cmu_qch) {
-			uint32_t qval = rd32(cmu_qch, CHUB_CMU_QCH_OFF + 0x8u);
-			wr32(cmu_qch, CHUB_CMU_QCH_OFF + 0x8u, (qval & ~0x7u) | 0x4u); /* IGNORE_FORCE_PM_EN */
+			/* 1. Assert Cortex-M4 reset (0x11863D20 = 0) and wait STATUS (0x11863D24) bit 0 == 0 */
+			uint32_t cfg = rd32(pmu_rst, CHUB_PMU_RST_OFF + 0x0u);
+			wr32(pmu_rst, CHUB_PMU_RST_OFF + 0x0u, cfg & ~0x1u);
+			for (int i = 0; i < 20 && (rd32(pmu_rst, CHUB_PMU_RST_OFF + 0x4u) & 0x1u) != 0; i++) {
+				IOSleep(2);
+			}
+			uint32_t st_assert = rd32(pmu_rst, CHUB_PMU_RST_OFF + 0x4u);
 
+			/* 2. Gate CM4 QCH (0x11003018 = 0x4 IGNORE_FORCE_PM_EN) */
+			uint32_t qval = rd32(cmu_qch, CHUB_CMU_QCH_OFF + 0x8u);
+			wr32(cmu_qch, CHUB_CMU_QCH_OFF + 0x8u, (qval & ~0x7u) | 0x4u);
+
+			/* 3. Load bl (1008 B) + os (164864 B) + clear ipc_map */
 			volatile uint8_t *sram_b = (volatile uint8_t *)g_sram;
 			for (size_t i = 0; i < sizeof(a50s_shub_bl); i++) sram_b[i] = a50s_shub_bl[i];
 			for (size_t i = sizeof(a50s_shub_bl); i < 0x1000u; i++) sram_b[i] = 0;
 			for (size_t i = 0; i < sizeof(a50s_shub_os); i++) sram_b[0x1000u + i] = a50s_shub_os[i];
 			for (size_t i = 0; i < CHUB_IPC_SIZE; i++) sram_b[CHUB_IPC_OFF + i] = 0;
-			/* Set chub_bootargs.bootmode = BOOTMODE_COLD (0x7733) at +0x100 + 64 */
-			*(volatile uint16_t *)(g_sram + 0x100u + 64u) = 0x7733u;
-			*(volatile uint16_t *)(g_sram + 0x100u + 66u) = 1u; /* kernel_log = ON */
+			*(volatile uint16_t *)(g_sram + 0x100u + 64u) = 0x7733u; /* BOOTMODE_COLD */
+			*(volatile uint16_t *)(g_sram + 0x100u + 66u) = 1u;      /* kernel_log = ON */
 			__asm__ volatile("dmb sy" ::: "memory");
 
+			/* 4. Release reset (OPTION bit 15 + CONFIGURATION = 1) and release QCH (0x6 -> 0x2) */
 			wr32(g_mbox, MBOX_ISSR0, 0u);
-			uint32_t cfg = rd32(pmu_rst, CHUB_PMU_RST_OFF + 0x0u);
 			uint32_t opt = rd32(pmu_rst, CHUB_PMU_RST_OFF + 0x8u);
+			wr32(pmu_rst, CHUB_PMU_RST_OFF + 0x8u, opt | (1u << 15));
 			wr32(pmu_rst, CHUB_PMU_RST_OFF + 0x0u, cfg | 0x1u);
-			wr32(pmu_rst, CHUB_PMU_RST_OFF + 0x8u, opt | 0x10000000u);
-			for (int i = 0; i < 20 && (rd32(pmu_rst, CHUB_PMU_RST_OFF) & 0x1u) == 0; i++) {
-				IOSleep(5);
+			for (int i = 0; i < 20 && (rd32(pmu_rst, CHUB_PMU_RST_OFF + 0x4u) & 0x1u) == 0; i++) {
+				IOSleep(2);
 			}
 			qval = rd32(cmu_qch, CHUB_CMU_QCH_OFF + 0x8u);
 			wr32(cmu_qch, CHUB_CMU_QCH_OFF + 0x8u, (qval & ~0x7u) | 0x6u);
 			wr32(cmu_qch, CHUB_CMU_QCH_OFF + 0x8u, (qval & ~0x7u) | 0x2u);
-			shub_say("a50s_shub: cold-loaded fw (bl=%u, os=%u) cfg=0x%08x->0x%08x\n",
+			shub_say("a50s_shub: cold-loaded fw (bl=%u, os=%u) st_assert=0x%08x st_rel=0x%08x\n",
 			    (unsigned)sizeof(a50s_shub_bl), (unsigned)sizeof(a50s_shub_os),
-			    cfg, rd32(pmu_rst, CHUB_PMU_RST_OFF));
+			    st_assert, rd32(pmu_rst, CHUB_PMU_RST_OFF + 0x4u));
 		}
 		os0 = rd32(g_sram, 0x1000u);
 	}
