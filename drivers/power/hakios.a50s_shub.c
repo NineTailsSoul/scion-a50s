@@ -24,11 +24,17 @@
 #include <sys/systm.h>
 #include <sys/uio.h>
 #include <sys/vnode.h>
+#include "hakios.a50s_shub_fw.h"
 
 #define CHUB_MBOX_PA        0x11980000ULL
 #define CHUB_SRAM_PA        0x11200000ULL
 #define CHUB_SRAM_SIZE      0x40000u
 #define CHUB_IPC_OFF        0x29400u
+#define CHUB_IPC_SIZE       27648u
+#define CHUB_PMU_RST_PA     0x11863000ULL
+#define CHUB_PMU_RST_OFF    0xD20u
+#define CHUB_CMU_QCH_PA     0x11003000ULL
+#define CHUB_CMU_QCH_OFF    0x010u
 
 #define MBOX_MCUCTL         0x000u
 #define MBOX_INTGR0         0x008u
@@ -223,8 +229,43 @@ a50s_shub_thread(__unused void *arg, __unused wait_result_t wr)
 	uint32_t os0 = rd32(g_sram, 0x1000u);
 	volatile struct chub_ipc_buf *c2a = (volatile struct chub_ipc_buf *)(g_sram + CHUB_IPC_OFF);
 	volatile struct chub_ipc_buf *a2c = (volatile struct chub_ipc_buf *)(g_sram + CHUB_IPC_OFF + sizeof(struct chub_ipc_buf));
-	shub_say("a50s_shub: os[0]=0x%08x c2a(eq=%u,dq=%u) a2c(eq=%u,dq=%u)\n",
+	shub_say("a50s_shub: pre-load os[0]=0x%08x c2a(eq=%u,dq=%u) a2c(eq=%u,dq=%u)\n",
 	    os0, c2a->eq, c2a->dq, a2c->eq, a2c->dq);
+
+	if (os0 != 0x00032008u || en >= 2) {
+		vm_offset_t pmu_rst = ml_io_map(CHUB_PMU_RST_PA, 0x1000);
+		vm_offset_t cmu_qch = ml_io_map(CHUB_CMU_QCH_PA, 0x1000);
+		if (pmu_rst && cmu_qch) {
+			uint32_t qval = rd32(cmu_qch, CHUB_CMU_QCH_OFF + 0x8u);
+			wr32(cmu_qch, CHUB_CMU_QCH_OFF + 0x8u, (qval & ~0x7u) | 0x4u); /* IGNORE_FORCE_PM_EN */
+
+			volatile uint8_t *sram_b = (volatile uint8_t *)g_sram;
+			for (size_t i = 0; i < sizeof(a50s_shub_bl); i++) sram_b[i] = a50s_shub_bl[i];
+			for (size_t i = sizeof(a50s_shub_bl); i < 0x1000u; i++) sram_b[i] = 0;
+			for (size_t i = 0; i < sizeof(a50s_shub_os); i++) sram_b[0x1000u + i] = a50s_shub_os[i];
+			for (size_t i = 0; i < CHUB_IPC_SIZE; i++) sram_b[CHUB_IPC_OFF + i] = 0;
+			/* Set chub_bootargs.bootmode = BOOTMODE_COLD (0x7733) at +0x100 + 64 */
+			*(volatile uint16_t *)(g_sram + 0x100u + 64u) = 0x7733u;
+			*(volatile uint16_t *)(g_sram + 0x100u + 66u) = 1u; /* kernel_log = ON */
+			__asm__ volatile("dmb sy" ::: "memory");
+
+			wr32(g_mbox, MBOX_ISSR0, 0u);
+			uint32_t cfg = rd32(pmu_rst, CHUB_PMU_RST_OFF + 0x0u);
+			uint32_t opt = rd32(pmu_rst, CHUB_PMU_RST_OFF + 0x8u);
+			wr32(pmu_rst, CHUB_PMU_RST_OFF + 0x0u, cfg | 0x1u);
+			wr32(pmu_rst, CHUB_PMU_RST_OFF + 0x8u, opt | 0x10000000u);
+			for (int i = 0; i < 20 && (rd32(pmu_rst, CHUB_PMU_RST_OFF) & 0x1u) == 0; i++) {
+				IOSleep(5);
+			}
+			qval = rd32(cmu_qch, CHUB_CMU_QCH_OFF + 0x8u);
+			wr32(cmu_qch, CHUB_CMU_QCH_OFF + 0x8u, (qval & ~0x7u) | 0x6u);
+			wr32(cmu_qch, CHUB_CMU_QCH_OFF + 0x8u, (qval & ~0x7u) | 0x2u);
+			shub_say("a50s_shub: cold-loaded fw (bl=%u, os=%u) cfg=0x%08x->0x%08x\n",
+			    (unsigned)sizeof(a50s_shub_bl), (unsigned)sizeof(a50s_shub_os),
+			    cfg, rd32(pmu_rst, CHUB_PMU_RST_OFF));
+		}
+		os0 = rd32(g_sram, 0x1000u);
+	}
 
 	/* Ping CHUB via ISSR3=0xAB + INTGR0 bit 15 (IRQ_EVT_CHUB_ALIVE) */
 	wr32(g_mbox, MBOX_INTCR1, 0xFFFFu);
@@ -232,7 +273,7 @@ a50s_shub_thread(__unused void *arg, __unused wait_result_t wr)
 	wr32(g_mbox, MBOX_INTGR0, 1u << IRQ_EVT_CHUB_ALIVE);
 
 	uint32_t issr3 = 0, sr1 = 0;
-	for (int i = 0; i < 20; i++) {
+	for (int i = 0; i < 50; i++) {
 		IOSleep(10);
 		issr3 = rd32(g_mbox, MBOX_ISSR3);
 		sr1 = rd32(g_mbox, MBOX_INTSR1);
@@ -258,6 +299,12 @@ a50s_shub_thread(__unused void *arg, __unused wait_result_t wr)
 		IOSleep(50);
 		shub_say("a50s_shub: GET_OS_HW_VERSIONS sent=%d c2a(eq=%u,dq=%u) INTSR1=0x%08x\n",
 		    sent ? 1 : 0, c2a->eq, c2a->dq, rd32(g_mbox, MBOX_INTSR1));
+		while (c2a->dq != c2a->eq && c2a->dq < IPC_CH_BUF_NUM) {
+			volatile struct chub_channel_buf *rx = &c2a->ch[c2a->dq];
+			shub_say("a50s_shub: c2a[%u] size=%u hdr=%02x %02x %02x %02x\n",
+			    c2a->dq, rx->size, rx->buf[0], rx->buf[1], rx->buf[2], rx->buf[3]);
+			c2a->dq = (c2a->dq + 1u) % IPC_CH_BUF_NUM;
+		}
 	}
 }
 
