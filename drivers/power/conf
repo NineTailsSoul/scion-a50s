@@ -29,3 +29,8 @@ driver A50S_TORCH
 	file bsd/dev/hakios.a50s_torch.c
 	default n
 	help Galaxy A50s SM5713 rear flashlight/torch on GPA1-3 (a50s_torch=1)
+
+driver A50S_SHUB
+	file bsd/dev/hakios.a50s_shub.c
+	default n
+	help Galaxy A50s Exynos 9611 CHUB sensor hub (a50s_shub=1)
