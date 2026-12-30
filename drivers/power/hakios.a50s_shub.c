@@ -275,7 +275,7 @@ a50s_shub_thread(__unused void *arg, __unused wait_result_t wr)
 			__asm__ volatile("dmb sy" ::: "memory");
 
 			/* 4. Release reset (OPTION bit 15 + CONFIGURATION = 1) and release QCH (0x6 -> 0x2) */
-			wr32(g_mbox, MBOX_ISSR0, 0u);
+			wr32(g_mbox, MBOX_ISSR0, 1u); /* os_load=1: tell BL to jump to OS @ 0x1000 */
 			uint32_t opt = rd32(pmu_rst, CHUB_PMU_RST_OFF + 0x8u);
 			wr32(pmu_rst, CHUB_PMU_RST_OFF + 0x8u, opt | (1u << 15));
 			wr32(pmu_rst, CHUB_PMU_RST_OFF + 0x0u, cfg | 0x1u);
@@ -331,8 +331,9 @@ a50s_shub_thread(__unused void *arg, __unused wait_result_t wr)
 		    sent ? 1 : 0, c2a->eq, c2a->dq, rd32(g_mbox, MBOX_INTSR1));
 		while (c2a->dq != c2a->eq && c2a->dq < IPC_CH_BUF_NUM) {
 			volatile struct chub_channel_buf *rx = &c2a->ch[c2a->dq];
-			shub_say("a50s_shub: c2a[%u] size=%u hdr=%02x %02x %02x %02x\n",
-			    c2a->dq, rx->size, rx->buf[0], rx->buf[1], rx->buf[2], rx->buf[3]);
+			shub_say("a50s_shub: c2a[%u] size=%u hdr=%02x %02x %02x %02x %02x %02x %02x %02x %02x %02x\n",
+			    c2a->dq, rx->size, rx->buf[0], rx->buf[1], rx->buf[2], rx->buf[3],
+			    rx->buf[4], rx->buf[5], rx->buf[6], rx->buf[7], rx->buf[8], rx->buf[9]);
 			c2a->dq = (c2a->dq + 1u) % IPC_CH_BUF_NUM;
 		}
 	}
