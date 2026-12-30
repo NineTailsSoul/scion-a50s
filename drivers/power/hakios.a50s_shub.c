@@ -42,6 +42,7 @@
 #define MBOX_INTGR0         0x008u
 #define MBOX_INTCR0         0x00Cu
 #define MBOX_INTSR0         0x014u
+#define MBOX_INTGR1         0x01Cu
 #define MBOX_INTCR1         0x020u
 #define MBOX_INTSR1         0x028u
 #define MBOX_ISSR0          0x080u
@@ -52,6 +53,7 @@
 #define IRQ_EVT_CH0         0u
 #define IRQ_EVT_A2C_WAKEUP  4u
 #define IRQ_EVT_CHUB_ALIVE  15u
+#define IRQ_EVT_CHUB_MAX    16u
 
 #define IPC_ALIVE_HELLO     0xABu
 #define IPC_ALIVE_OK        0xCDu
@@ -187,8 +189,9 @@ chub_send_a2c(volatile struct chub_ipc_buf *a2c, const uint8_t *pkt, uint32_t le
 	}
 	__asm__ volatile("dmb sy" ::: "memory");
 	a2c->eq = next;
+	a2c->empty = 0;
 	__asm__ volatile("dmb sy" ::: "memory");
-	wr32(g_mbox, MBOX_INTGR0, 1u << IRQ_EVT_CH0);
+	wr32(g_mbox, MBOX_INTGR1, 1u << IRQ_EVT_CH0);
 	return true;
 }
 
@@ -256,6 +259,9 @@ a50s_shub_thread(__unused void *arg, __unused wait_result_t wr)
 			for (size_t i = sizeof(a50s_shub_bl); i < 0x1000u; i++) sram_b[i] = 0;
 			for (size_t i = 0; i < sizeof(a50s_shub_os); i++) sram_b[0x1000u + i] = a50s_shub_os[i];
 			for (size_t i = 0; i < CHUB_IPC_SIZE; i++) sram_b[CHUB_IPC_OFF + i] = 0;
+			c2a->empty = 1;
+			a2c->empty = 1;
+			wr32(g_mbox, MBOX_INTCR0, 0xFFFF0000u);
 			/* struct chub_bootargs at +0x100: magic[16], 14x u32 (+0x10..+0x48), bootmode (+0x48), kernel_log (+0x4A) */
 			*(volatile uint16_t *)(g_sram + 0x100u + 72u) = 0x7733u; /* BOOTMODE_COLD */
 			*(volatile uint16_t *)(g_sram + 0x100u + 74u) = 1u;      /* kernel_log = ON */
@@ -279,28 +285,29 @@ a50s_shub_thread(__unused void *arg, __unused wait_result_t wr)
 		os0 = rd32(g_sram, 0x1000u);
 	}
 
-	/* Ping CHUB via ISSR3=0xAB + INTGR0 bit 15 every 50ms (OS takes ~70ms to init and clears ISSR3 at boot) */
-	uint32_t issr3 = 0, sr1 = 0;
+	/* Ping CHUB via ISSR3=0xAB + INTGR1 bit 15 every 50ms (AP=IPC_SRC -> INTGR1; CHUB->AP arrives in INTSR0[31:16]) */
+	uint32_t issr3 = 0, sr0 = 0;
+	const uint32_t alive_bit = 1u << (IRQ_EVT_CHUB_ALIVE + IRQ_EVT_CHUB_MAX);
 	for (int i = 0; i < 20; i++) {
-		wr32(g_mbox, MBOX_INTCR1, 0xFFFFu);
+		wr32(g_mbox, MBOX_INTCR0, 0xFFFF0000u);
 		wr32(g_mbox, MBOX_ISSR3, IPC_ALIVE_HELLO);
-		wr32(g_mbox, MBOX_INTGR0, 1u << IRQ_EVT_CHUB_ALIVE);
+		wr32(g_mbox, MBOX_INTGR1, 1u << IRQ_EVT_CHUB_ALIVE);
 		IOSleep(50);
 		issr3 = rd32(g_mbox, MBOX_ISSR3);
-		sr1 = rd32(g_mbox, MBOX_INTSR1);
-		if (issr3 == IPC_ALIVE_OK || (sr1 & (1u << IRQ_EVT_CHUB_ALIVE))) {
+		sr0 = rd32(g_mbox, MBOX_INTSR0);
+		if (issr3 == IPC_ALIVE_OK || (sr0 & alive_bit)) {
 			break;
 		}
 	}
-	shub_say("a50s_shub: alive probe: ISSR3=0x%08x INTSR1=0x%08x INTSR0=0x%08x\n",
-	    issr3, sr1, rd32(g_mbox, MBOX_INTSR0));
-	if (issr3 != IPC_ALIVE_OK) {
+	shub_say("a50s_shub: alive probe: ISSR3=0x%08x INTSR0=0x%08x INTSR1=0x%08x\n",
+	    issr3, sr0, rd32(g_mbox, MBOX_INTSR1));
+	if (issr3 != IPC_ALIVE_OK && !(sr0 & alive_bit)) {
 		vm_offset_t dgpr = ml_io_map(CHUB_DUMPGPR_PA, 0x1000);
 		shub_say("a50s_shub: diag: PCR=0x%08x SR0=0x%08x\n",
 		    dgpr ? rd32(dgpr, 0x04u) : 0xDEADu, rd32(g_mbox, MBOX_ISSR0));
 	}
 
-	if (issr3 == IPC_ALIVE_OK && os0 != 0) {
+	if ((issr3 == IPC_ALIVE_OK || (sr0 & alive_bit)) && os0 != 0) {
 		/* Log any initial C2A packets from CHUB OS, then send SSP WHOAMI (0x55) */
 		IOSleep(50);
 		shub_say("a50s_shub: initial c2a(eq=%u,dq=%u) a2c(eq=%u,dq=%u)\n",
@@ -311,11 +318,12 @@ a50s_shub_thread(__unused void *arg, __unused wait_result_t wr)
 			    c2a->dq, rx->size, rx->buf[0], rx->buf[1], rx->buf[2], rx->buf[3], rx->buf[4], rx->buf[5]);
 			c2a->dq = (c2a->dq + 1u) % IPC_CH_BUF_NUM;
 		}
+		if (c2a->dq == c2a->eq) c2a->empty = 1;
 		uint8_t whoami[1] = { 0x55u };
 		bool sent = chub_send_a2c(a2c, whoami, sizeof(whoami));
 		IOSleep(50);
-		shub_say("a50s_shub: WHOAMI sent=%d c2a(eq=%u,dq=%u) INTSR1=0x%08x\n",
-		    sent ? 1 : 0, c2a->eq, c2a->dq, rd32(g_mbox, MBOX_INTSR1));
+		shub_say("a50s_shub: WHOAMI sent=%d c2a(eq=%u,dq=%u) INTSR0=0x%08x\n",
+		    sent ? 1 : 0, c2a->eq, c2a->dq, rd32(g_mbox, MBOX_INTSR0));
 		while (c2a->dq != c2a->eq && c2a->dq < IPC_CH_BUF_NUM) {
 			volatile struct chub_channel_buf *rx = &c2a->ch[c2a->dq];
 			shub_say("a50s_shub: c2a[%u] size=%u hdr=%02x %02x %02x %02x %02x %02x %02x %02x %02x %02x\n",
