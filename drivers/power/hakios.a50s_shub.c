@@ -108,19 +108,6 @@ shub_say(const char *fmt, ...)
 	loader_log_line(buf);
 }
 
-static uint32_t
-nanohub_crc32(const uint8_t *buf, size_t len)
-{
-	uint32_t crc = 0xFFFFFFFFu;
-	for (size_t i = 0; i < len; i++) {
-		crc ^= (uint32_t)buf[i] << 24;
-		for (int b = 0; b < 8; b++) {
-			crc = (crc & 0x80000000u) ? ((crc << 1) ^ 0x04C11DB7u) : (crc << 1);
-		}
-	}
-	return crc;
-}
-
 static int
 sensors_open(__unused dev_t dev, __unused int flags, __unused int devtype, __unused proc_t p)
 {
@@ -292,14 +279,13 @@ a50s_shub_thread(__unused void *arg, __unused wait_result_t wr)
 		os0 = rd32(g_sram, 0x1000u);
 	}
 
-	/* Ping CHUB via ISSR3=0xAB + INTGR0 bit 15 (IRQ_EVT_CHUB_ALIVE) */
-	wr32(g_mbox, MBOX_INTCR1, 0xFFFFu);
-	wr32(g_mbox, MBOX_ISSR3, IPC_ALIVE_HELLO);
-	wr32(g_mbox, MBOX_INTGR0, 1u << IRQ_EVT_CHUB_ALIVE);
-
+	/* Ping CHUB via ISSR3=0xAB + INTGR0 bit 15 every 50ms (OS takes ~70ms to init and clears ISSR3 at boot) */
 	uint32_t issr3 = 0, sr1 = 0;
-	for (int i = 0; i < 50; i++) {
-		IOSleep(10);
+	for (int i = 0; i < 20; i++) {
+		wr32(g_mbox, MBOX_INTCR1, 0xFFFFu);
+		wr32(g_mbox, MBOX_ISSR3, IPC_ALIVE_HELLO);
+		wr32(g_mbox, MBOX_INTGR0, 1u << IRQ_EVT_CHUB_ALIVE);
+		IOSleep(50);
 		issr3 = rd32(g_mbox, MBOX_ISSR3);
 		sr1 = rd32(g_mbox, MBOX_INTSR1);
 		if (issr3 == IPC_ALIVE_OK || (sr1 & (1u << IRQ_EVT_CHUB_ALIVE))) {
@@ -315,19 +301,20 @@ a50s_shub_thread(__unused void *arg, __unused wait_result_t wr)
 	}
 
 	if (issr3 == IPC_ALIVE_OK && os0 != 0) {
-		uint8_t pkt[14];
-		pkt[0] = 0x31; /* COMMS_SYNC */
-		pkt[1] = 1; pkt[2] = 0; pkt[3] = 0; pkt[4] = 0; /* seq=1 */
-		pkt[5] = 0x00; pkt[6] = 0x10; pkt[7] = 0x00; pkt[8] = 0x00; /* CMD_COMMS_GET_OS_HW_VERSIONS */
-		pkt[9] = 0; /* len=0 */
-		uint32_t crc = nanohub_crc32(pkt, 10);
-		pkt[10] = (uint8_t)(crc & 0xFFu);
-		pkt[11] = (uint8_t)((crc >> 8) & 0xFFu);
-		pkt[12] = (uint8_t)((crc >> 16) & 0xFFu);
-		pkt[13] = (uint8_t)((crc >> 24) & 0xFFu);
-		bool sent = chub_send_a2c(a2c, pkt, sizeof(pkt));
+		/* Log any initial C2A packets from CHUB OS, then send SSP WHOAMI (0x55) */
 		IOSleep(50);
-		shub_say("a50s_shub: GET_OS_HW_VERSIONS sent=%d c2a(eq=%u,dq=%u) INTSR1=0x%08x\n",
+		shub_say("a50s_shub: initial c2a(eq=%u,dq=%u) a2c(eq=%u,dq=%u)\n",
+		    c2a->eq, c2a->dq, a2c->eq, a2c->dq);
+		while (c2a->dq != c2a->eq && c2a->dq < IPC_CH_BUF_NUM) {
+			volatile struct chub_channel_buf *rx = &c2a->ch[c2a->dq];
+			shub_say("a50s_shub: init c2a[%u] size=%u hdr=%02x %02x %02x %02x %02x %02x\n",
+			    c2a->dq, rx->size, rx->buf[0], rx->buf[1], rx->buf[2], rx->buf[3], rx->buf[4], rx->buf[5]);
+			c2a->dq = (c2a->dq + 1u) % IPC_CH_BUF_NUM;
+		}
+		uint8_t whoami[1] = { 0x55u };
+		bool sent = chub_send_a2c(a2c, whoami, sizeof(whoami));
+		IOSleep(50);
+		shub_say("a50s_shub: WHOAMI sent=%d c2a(eq=%u,dq=%u) INTSR1=0x%08x\n",
 		    sent ? 1 : 0, c2a->eq, c2a->dq, rd32(g_mbox, MBOX_INTSR1));
 		while (c2a->dq != c2a->eq && c2a->dq < IPC_CH_BUF_NUM) {
 			volatile struct chub_channel_buf *rx = &c2a->ch[c2a->dq];
