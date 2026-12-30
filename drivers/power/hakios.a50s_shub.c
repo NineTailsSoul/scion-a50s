@@ -262,9 +262,10 @@ a50s_shub_thread(__unused void *arg, __unused wait_result_t wr)
 			c2a->empty = 1;
 			a2c->empty = 1;
 			wr32(g_mbox, MBOX_INTCR0, 0xFFFF0000u);
-			/* struct chub_bootargs at +0x100: magic[16], 14x u32 (+0x10..+0x48), bootmode (+0x48), kernel_log (+0x4A) */
-			*(volatile uint16_t *)(g_sram + 0x100u + 72u) = 0x7733u; /* BOOTMODE_COLD */
-			*(volatile uint16_t *)(g_sram + 0x100u + 74u) = 1u;      /* kernel_log = ON */
+			/* struct chub_bootargs at +0x100: chubclk (+0x44), bootmode (+0x48), kernel_log (+0x4A) */
+			*(volatile uint32_t *)(g_sram + 0x100u + 68u) = 104005500u; /* live chub_bus Hz */
+			*(volatile uint16_t *)(g_sram + 0x100u + 72u) = 0x7733u;    /* BOOTMODE_COLD */
+			*(volatile uint16_t *)(g_sram + 0x100u + 74u) = 1u;         /* kernel_log = ON */
 			__asm__ volatile("dmb sy" ::: "memory");
 
 			/* 4. Release reset (OPTION bit 15 + CONFIGURATION = 1) and release QCH (0x6 -> 0x2) */
