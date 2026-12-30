@@ -76,6 +76,8 @@
 
 #define SSP_SUB_WHOAMI      11u
 #define SSP_SUB_VERSION     12u
+#define SSP_SUB_SCAN_RESULT 27u
+#define SSP_TYPE_MCU        255u
 
 #define SSP_TYPE_ACCEL      1u
 #define SSP_TYPE_MAG        2u
@@ -314,6 +316,9 @@ chub_send_a2c(volatile struct chub_ipc_buf *a2c, volatile struct chub_ipc_evt *e
 		evt_a2c->ctrl.empty = 0;
 		if (enext == evt_a2c->ctrl.dq) evt_a2c->ctrl.full = 1;
 		__asm__ volatile("dmb sy" ::: "memory");
+		for (int w = 0; w < 50 && (rd32(g_mbox, MBOX_INTSR1) & (1u << eirq)); w++) {
+			IODelay(100);
+		}
 		wr32(g_mbox, MBOX_INTGR1, 1u << eirq);
 	} else {
 		__asm__ volatile("dmb sy" ::: "memory");
@@ -580,15 +585,17 @@ a50s_shub_thread(__unused void *arg, __unused wait_result_t wr)
 	}
 
 	if ((issr3 == IPC_ALIVE_OK || (sr0 & alive_bit)) && os0 != 0) {
+		wr32(g_mbox, MBOX_INTCR0, 0xFFFF0000u);
 		for (uint32_t t = 1; t <= HAKIOS_SENSOR_PROXIMITY; t++) {
 			s_req_ms[t] = boot_rate_ms(t);
 			s_cur_ms[t] = 0;
 		}
 		s_rate_dirty = 1;
-		(void)ssp_send_cmd(a2c, evt_a2c, SSP_CMD_GETVALUE, 0u, SSP_SUB_WHOAMI, NULL, 0u);
-		(void)ssp_send_cmd(a2c, evt_a2c, SSP_CMD_GETVALUE, 0u, SSP_SUB_VERSION, NULL, 0u);
+		(void)ssp_send_cmd(a2c, evt_a2c, SSP_CMD_GETVALUE, SSP_TYPE_MCU, SSP_SUB_SCAN_RESULT, NULL, 0u);
+		(void)ssp_send_cmd(a2c, evt_a2c, SSP_CMD_GETVALUE, SSP_TYPE_MCU, SSP_SUB_VERSION, NULL, 0u);
 		shub_say("a50s_shub: SSP IPC active, streaming sensors\n");
 
+		uint32_t loop_ticks = 0;
 		for (;;) {
 			if (s_rate_dirty) {
 				s_rate_dirty = 0;
@@ -631,6 +638,15 @@ a50s_shub_thread(__unused void *arg, __unused wait_result_t wr)
 			}
 			if (c2a->dq == c2a->eq) c2a->empty = 1u;
 			wr32(g_mbox, MBOX_INTCR0, 0xFFFF0000u);
+			loop_ticks++;
+			if (loop_ticks == 50u && s_seen_mask == 0u) {
+				vm_offset_t dgpr = ml_io_map(CHUB_DUMPGPR_PA, 0x1000);
+				shub_say("a50s_shub: diag 500ms: a2c(%u,%u) c2a(%u,%u) ea2c(%u,%u) ec2a(%u,%u) SR0=0x%08x SR1=0x%08x PCR=0x%08x\n",
+				    a2c->eq, a2c->dq, c2a->eq, c2a->dq,
+				    evt_a2c->ctrl.eq, evt_a2c->ctrl.dq, evt_c2a->ctrl.eq, evt_c2a->ctrl.dq,
+				    rd32(g_mbox, MBOX_INTSR0), rd32(g_mbox, MBOX_INTSR1),
+				    dgpr ? rd32(dgpr, 0x04u) : 0xDEADu);
+			}
 			IOSleep(10);
 		}
 	}
