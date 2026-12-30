@@ -35,6 +35,8 @@
 #define CHUB_PMU_RST_OFF    0xD20u
 #define CHUB_CMU_QCH_PA     0x11003000ULL
 #define CHUB_CMU_QCH_OFF    0x010u
+#define CHUB_BAAW_PA        0x11100000ULL
+#define CHUB_DUMPGPR_PA     0x111F0000ULL
 
 #define MBOX_MCUCTL         0x000u
 #define MBOX_INTGR0         0x008u
@@ -248,14 +250,28 @@ a50s_shub_thread(__unused void *arg, __unused wait_result_t wr)
 			uint32_t qval = rd32(cmu_qch, CHUB_CMU_QCH_OFF + 0x8u);
 			wr32(cmu_qch, CHUB_CMU_QCH_OFF + 0x8u, (qval & ~0x7u) | 0x4u);
 
+			/* 2b. Configure CHUB BAAW (0x11100000) from a50s_live.dts baaw,baaw-p-apm-chub */
+			vm_offset_t baaw = ml_io_map(CHUB_BAAW_PA, 0x1000);
+			vm_offset_t dgpr = ml_io_map(CHUB_DUMPGPR_PA, 0x1000);
+			if (baaw) {
+				wr32(baaw, 0x00u, 0x40300u);
+				wr32(baaw, 0x04u, 0x40800u);
+				wr32(baaw, 0x08u, 0x11900u);
+				wr32(baaw, 0x0Cu, 0x80000003u);
+			}
+			if (dgpr) {
+				wr32(dgpr, 0x00u, 0x1u);
+			}
+
 			/* 3. Load bl (1008 B) + os (164864 B) + clear ipc_map */
 			volatile uint8_t *sram_b = (volatile uint8_t *)g_sram;
 			for (size_t i = 0; i < sizeof(a50s_shub_bl); i++) sram_b[i] = a50s_shub_bl[i];
 			for (size_t i = sizeof(a50s_shub_bl); i < 0x1000u; i++) sram_b[i] = 0;
 			for (size_t i = 0; i < sizeof(a50s_shub_os); i++) sram_b[0x1000u + i] = a50s_shub_os[i];
 			for (size_t i = 0; i < CHUB_IPC_SIZE; i++) sram_b[CHUB_IPC_OFF + i] = 0;
-			*(volatile uint16_t *)(g_sram + 0x100u + 64u) = 0x7733u; /* BOOTMODE_COLD */
-			*(volatile uint16_t *)(g_sram + 0x100u + 66u) = 1u;      /* kernel_log = ON */
+			/* struct chub_bootargs at +0x100: magic[16], 14x u32 (+0x10..+0x48), bootmode (+0x48), kernel_log (+0x4A) */
+			*(volatile uint16_t *)(g_sram + 0x100u + 72u) = 0x7733u; /* BOOTMODE_COLD */
+			*(volatile uint16_t *)(g_sram + 0x100u + 74u) = 1u;      /* kernel_log = ON */
 			__asm__ volatile("dmb sy" ::: "memory");
 
 			/* 4. Release reset (OPTION bit 15 + CONFIGURATION = 1) and release QCH (0x6 -> 0x2) */
@@ -292,6 +308,11 @@ a50s_shub_thread(__unused void *arg, __unused wait_result_t wr)
 	}
 	shub_say("a50s_shub: alive probe: ISSR3=0x%08x INTSR1=0x%08x INTSR0=0x%08x\n",
 	    issr3, sr1, rd32(g_mbox, MBOX_INTSR0));
+	if (issr3 != IPC_ALIVE_OK) {
+		vm_offset_t dgpr = ml_io_map(CHUB_DUMPGPR_PA, 0x1000);
+		shub_say("a50s_shub: diag: PCR=0x%08x SR0=0x%08x\n",
+		    dgpr ? rd32(dgpr, 0x04u) : 0xDEADu, rd32(g_mbox, MBOX_ISSR0));
+	}
 
 	if (issr3 == IPC_ALIVE_OK && os0 != 0) {
 		uint8_t pkt[14];
