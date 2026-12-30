@@ -59,7 +59,40 @@
 #define IPC_ALIVE_OK        0xCDu
 
 #define IPC_CH_BUF_NUM      16u
+#define IPC_EVT_NUM         30u
+#define IPC_EVT_EQ          1u
+#define IPC_EVT_INVAL       0xffu
 #define PACKET_SIZE_MAX     769u
+
+#define SSP_CMD_SIZE        64u
+#define SSP_MSG_HDR_SIZE    13u
+
+#define SSP_CMD_ADD         0u
+#define SSP_CMD_REMOVE      1u
+#define SSP_CMD_CHANGERATE  2u
+#define SSP_CMD_SETVALUE    3u
+#define SSP_CMD_GETVALUE    4u
+#define SSP_CMD_REPORT      5u
+
+#define SSP_SUB_WHOAMI      11u
+#define SSP_SUB_VERSION     12u
+
+#define SSP_TYPE_ACCEL      1u
+#define SSP_TYPE_MAG        2u
+#define SSP_TYPE_GYRO       4u
+#define SSP_TYPE_LIGHT      5u
+#define SSP_TYPE_PROX       8u
+
+#define SSP2AP_BYPASS_DATA  0x37u
+
+#define HAKIOS_SENSOR_ACCEL     1u
+#define HAKIOS_SENSOR_GYRO      2u
+#define HAKIOS_SENSOR_MAG       3u
+#define HAKIOS_SENSOR_PRESSURE  4u
+#define HAKIOS_SENSOR_LIGHT     5u
+#define HAKIOS_SENSOR_PROXIMITY 6u
+#define HAKIOS_SENSOR_RATE_OFF  0u
+#define HAKIOS_SENSOR_RATE_BOOT 0xffffffffu
 
 struct chub_channel_buf {
 	uint32_t size;
@@ -72,6 +105,25 @@ struct chub_ipc_buf {
 	volatile uint32_t full;
 	volatile uint32_t empty;
 	struct chub_channel_buf ch[IPC_CH_BUF_NUM];
+};
+
+struct chub_evt_buf {
+	volatile uint32_t evt;
+	volatile uint32_t irq;
+	volatile uint32_t status;
+};
+
+struct chub_evt_ctrl {
+	volatile uint32_t eq;
+	volatile uint32_t dq;
+	volatile uint32_t full;
+	volatile uint32_t empty;
+	volatile uint32_t irq;
+};
+
+struct chub_ipc_evt {
+	struct chub_evt_buf data[IPC_EVT_NUM];
+	struct chub_evt_ctrl ctrl;
 };
 
 struct hakios_sensor_sample {
@@ -90,12 +142,40 @@ struct hakios_sensor_rate {
 #define SENSOR_QUEUE_CAP    256u
 static struct hakios_sensor_sample s_queue[SENSOR_QUEUE_CAP];
 static volatile uint32_t s_head, s_tail;
+static volatile uint32_t s_readers;
+static uint32_t s_req_ms[8];
+static uint32_t s_cur_ms[8];
+static volatile uint32_t s_rate_dirty;
+static uint32_t s_seen_mask;
 static lck_grp_t *s_lck_grp;
 static lck_mtx_t *s_mtx;
 static vm_offset_t g_mbox, g_sram;
 
 static inline uint32_t rd32(vm_offset_t b, uint32_t o) { return *(volatile uint32_t *)(b + o); }
 static inline void wr32(vm_offset_t b, uint32_t o, uint32_t v) { *(volatile uint32_t *)(b + o) = v; }
+static inline uint16_t le16(const uint8_t *p) { return (uint16_t)p[0] | ((uint16_t)p[1] << 8); }
+static inline uint32_t le32(const uint8_t *p) {
+	return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+static inline uint64_t le64(const uint8_t *p) {
+	return (uint64_t)le32(p) | ((uint64_t)le32(p + 4) << 32);
+}
+
+static uint32_t
+boot_rate_ms(uint32_t htype)
+{
+	switch (htype) {
+	case HAKIOS_SENSOR_ACCEL:
+	case HAKIOS_SENSOR_GYRO:
+	case HAKIOS_SENSOR_MAG:
+		return 20u;
+	case HAKIOS_SENSOR_LIGHT:
+	case HAKIOS_SENSOR_PROXIMITY:
+		return 200u;
+	default:
+		return 0u;
+	}
+}
 
 static void
 shub_say(const char *fmt, ...)
@@ -113,12 +193,27 @@ shub_say(const char *fmt, ...)
 static int
 sensors_open(__unused dev_t dev, __unused int flags, __unused int devtype, __unused proc_t p)
 {
+	lck_mtx_lock(s_mtx);
+	s_readers++;
+	lck_mtx_unlock(s_mtx);
 	return 0;
 }
 
 static int
 sensors_close(__unused dev_t dev, __unused int flags, __unused int devtype, __unused proc_t p)
 {
+	lck_mtx_lock(s_mtx);
+	if (s_readers > 0) {
+		s_readers--;
+	}
+	if (s_readers == 0) {
+		for (uint32_t t = 1; t <= HAKIOS_SENSOR_PROXIMITY; t++) {
+			s_req_ms[t] = boot_rate_ms(t);
+		}
+		s_rate_dirty = 1;
+		s_head = s_tail = 0;
+	}
+	lck_mtx_unlock(s_mtx);
 	return 0;
 }
 
@@ -163,6 +258,19 @@ sensors_write(__unused dev_t dev, struct uio *uio, __unused int ioflag)
 		if (err != 0) {
 			return err;
 		}
+		if (r.type >= 1 && r.type <= HAKIOS_SENSOR_PROXIMITY) {
+			uint32_t ms = r.period_ms;
+			if (ms == HAKIOS_SENSOR_RATE_BOOT) {
+				ms = boot_rate_ms(r.type);
+			} else if (ms != HAKIOS_SENSOR_RATE_OFF) {
+				if (ms < 5u) ms = 5u;
+				if (ms > 1000u) ms = 1000u;
+			}
+			lck_mtx_lock(s_mtx);
+			s_req_ms[r.type] = ms;
+			s_rate_dirty = 1;
+			lck_mtx_unlock(s_mtx);
+		}
 	}
 	return 0;
 }
@@ -175,7 +283,8 @@ static const struct cdevsw shub_cdevsw = {
 };
 
 static bool
-chub_send_a2c(volatile struct chub_ipc_buf *a2c, const uint8_t *pkt, uint32_t len)
+chub_send_a2c(volatile struct chub_ipc_buf *a2c, volatile struct chub_ipc_evt *evt_a2c,
+    const uint8_t *pkt, uint32_t len)
 {
 	uint32_t eq = a2c->eq;
 	uint32_t next = (eq + 1u) % IPC_CH_BUF_NUM;
@@ -190,9 +299,161 @@ chub_send_a2c(volatile struct chub_ipc_buf *a2c, const uint8_t *pkt, uint32_t le
 	__asm__ volatile("dmb sy" ::: "memory");
 	a2c->eq = next;
 	a2c->empty = 0;
-	__asm__ volatile("dmb sy" ::: "memory");
-	wr32(g_mbox, MBOX_INTGR1, 1u << IRQ_EVT_CH0);
+
+	/* Enqueue IPC_EVT_A2C event matching chub_ipc.c:ipc_add_evt() */
+	uint32_t eeq = evt_a2c->ctrl.eq;
+	if (eeq < IPC_EVT_NUM && !evt_a2c->ctrl.full) {
+		uint32_t eirq = evt_a2c->ctrl.irq;
+		if (eirq >= 16u) eirq = IRQ_EVT_CH0;
+		evt_a2c->data[eeq].evt = IRQ_EVT_CH0;
+		evt_a2c->data[eeq].irq = eirq;
+		evt_a2c->data[eeq].status = IPC_EVT_EQ;
+		__asm__ volatile("dmb sy" ::: "memory");
+		uint32_t enext = (eeq + 1u) % IPC_EVT_NUM;
+		evt_a2c->ctrl.eq = enext;
+		evt_a2c->ctrl.empty = 0;
+		if (enext == evt_a2c->ctrl.dq) evt_a2c->ctrl.full = 1;
+		__asm__ volatile("dmb sy" ::: "memory");
+		wr32(g_mbox, MBOX_INTGR1, 1u << eirq);
+	} else {
+		__asm__ volatile("dmb sy" ::: "memory");
+		wr32(g_mbox, MBOX_INTGR1, 1u << IRQ_EVT_CH0);
+	}
 	return true;
+}
+
+static bool
+ssp_send_cmd(volatile struct chub_ipc_buf *a2c, volatile struct chub_ipc_evt *evt_a2c,
+    uint8_t cmd, uint8_t type, uint8_t subcmd, const uint8_t *payload, uint16_t payload_len)
+{
+	uint8_t pkt[SSP_CMD_SIZE];
+	if (payload_len > SSP_CMD_SIZE - SSP_MSG_HDR_SIZE) {
+		return false;
+	}
+	for (uint32_t i = 0; i < SSP_CMD_SIZE; i++) pkt[i] = 0;
+	pkt[0] = cmd;
+	pkt[1] = type;
+	pkt[2] = subcmd;
+	pkt[3] = (uint8_t)(payload_len & 0xFFu);
+	pkt[4] = (uint8_t)((payload_len >> 8) & 0xFFu);
+	for (uint16_t i = 0; i < payload_len; i++) {
+		pkt[SSP_MSG_HDR_SIZE + i] = payload[i];
+	}
+	return chub_send_a2c(a2c, evt_a2c, pkt, SSP_CMD_SIZE);
+}
+
+static void
+sensor_push(const struct hakios_sensor_sample *samp)
+{
+	if ((s_seen_mask & (1u << samp->type)) == 0 && samp->type < 8u) {
+		s_seen_mask |= (1u << samp->type);
+		shub_say("a50s_shub: first sample type=%u scale=%d v=(%d,%d,%d,%d)\n",
+		    samp->type, samp->scale, samp->v[0], samp->v[1], samp->v[2], samp->v[3]);
+	}
+	lck_mtx_lock(s_mtx);
+	if (s_readers > 0) {
+		if (s_head - s_tail >= SENSOR_QUEUE_CAP) {
+			s_tail = s_head - SENSOR_QUEUE_CAP + 1u;
+		}
+		s_queue[s_head++ % SENSOR_QUEUE_CAP] = *samp;
+		wakeup((caddr_t)&s_head);
+	}
+	lck_mtx_unlock(s_mtx);
+}
+
+static void
+ssp_parse_packet(const uint8_t *pkt, uint32_t pkt_len)
+{
+	if (pkt_len < SSP_MSG_HDR_SIZE) return;
+	uint8_t cmd = pkt[0], type = pkt[1], subcmd = pkt[2];
+	uint16_t msg_len = le16(pkt + 3);
+	if (pkt_len < SSP_MSG_HDR_SIZE + (uint32_t)msg_len) {
+		msg_len = (uint16_t)(pkt_len - SSP_MSG_HDR_SIZE);
+	}
+	const uint8_t *df = pkt + SSP_MSG_HDR_SIZE;
+	if (cmd != SSP_CMD_REPORT) {
+		shub_say("a50s_shub: ssp rsp cmd=%u type=%u sub=%u len=%u data=%02x %02x %02x %02x\n",
+		    cmd, type, subcmd, msg_len,
+		    msg_len > 0 ? df[0] : 0, msg_len > 1 ? df[1] : 0,
+		    msg_len > 2 ? df[2] : 0, msg_len > 3 ? df[3] : 0);
+		return;
+	}
+	uint32_t idx = 0;
+	while (idx < msg_len) {
+		uint8_t tag = df[idx++];
+		if (tag != SSP2AP_BYPASS_DATA) {
+			break;
+		}
+		if (idx + 3u > msg_len) break;
+		uint8_t stype = df[idx++];
+		uint16_t cnt = le16(df + idx);
+		idx += 2u;
+		uint32_t dlen = 0;
+		switch (stype) {
+		case SSP_TYPE_ACCEL: dlen = 6u; break;
+		case SSP_TYPE_MAG:   dlen = 7u; break;
+		case SSP_TYPE_GYRO:  dlen = 6u; break;
+		case SSP_TYPE_LIGHT: dlen = 28u; break;
+		case SSP_TYPE_PROX:  dlen = 3u; break;
+		default: dlen = 0u; break;
+		}
+		if (dlen == 0u) break;
+		while (cnt > 0 && idx + dlen + 8u <= msg_len) {
+			const uint8_t *d = df + idx;
+			uint64_t hub_ns = le64(df + idx + dlen);
+			idx += dlen + 8u;
+			cnt--;
+			struct hakios_sensor_sample samp;
+			samp.time = mach_absolute_time();
+			samp.hub_ns = hub_ns;
+			samp.scale = 0;
+			samp.v[0] = samp.v[1] = samp.v[2] = samp.v[3] = 0;
+			if (stype == SSP_TYPE_ACCEL) {
+				samp.type = HAKIOS_SENSOR_ACCEL;
+				samp.scale = 8;
+				samp.v[0] = (int16_t)le16(d);
+				samp.v[1] = (int16_t)le16(d + 2);
+				samp.v[2] = (int16_t)le16(d + 4);
+				sensor_push(&samp);
+			} else if (stype == SSP_TYPE_GYRO) {
+				samp.type = HAKIOS_SENSOR_GYRO;
+				samp.v[0] = (int32_t)(int16_t)le16(d) * 1000;
+				samp.v[1] = (int32_t)(int16_t)le16(d + 2) * 1000;
+				samp.v[2] = (int32_t)(int16_t)le16(d + 4) * 1000;
+				sensor_push(&samp);
+			} else if (stype == SSP_TYPE_MAG) {
+				samp.type = HAKIOS_SENSOR_MAG;
+				samp.v[0] = (int16_t)le16(d);
+				samp.v[1] = (int16_t)le16(d + 2);
+				samp.v[2] = (int16_t)le16(d + 4);
+				samp.v[3] = d[6];
+				sensor_push(&samp);
+			} else if (stype == SSP_TYPE_LIGHT) {
+				samp.type = HAKIOS_SENSOR_LIGHT;
+				samp.v[0] = (int32_t)le32(d);
+				samp.v[1] = (int32_t)le32(d + 4);
+				sensor_push(&samp);
+			} else if (stype == SSP_TYPE_PROX) {
+				samp.type = HAKIOS_SENSOR_PROXIMITY;
+				samp.v[0] = d[0];
+				samp.v[1] = (int32_t)le16(d + 1);
+				sensor_push(&samp);
+			}
+		}
+	}
+}
+
+static uint8_t
+ssp_type_of(uint32_t htype)
+{
+	switch (htype) {
+	case HAKIOS_SENSOR_ACCEL: return SSP_TYPE_ACCEL;
+	case HAKIOS_SENSOR_GYRO:  return SSP_TYPE_GYRO;
+	case HAKIOS_SENSOR_MAG:   return SSP_TYPE_MAG;
+	case HAKIOS_SENSOR_LIGHT: return SSP_TYPE_LIGHT;
+	case HAKIOS_SENSOR_PROXIMITY: return SSP_TYPE_PROX;
+	default: return 0u;
+	}
 }
 
 static void
@@ -221,6 +482,8 @@ a50s_shub_thread(__unused void *arg, __unused wait_result_t wr)
 	uint32_t os0 = rd32(g_sram, 0x1000u);
 	volatile struct chub_ipc_buf *c2a = (volatile struct chub_ipc_buf *)(g_sram + CHUB_IPC_OFF);
 	volatile struct chub_ipc_buf *a2c = (volatile struct chub_ipc_buf *)(g_sram + CHUB_IPC_OFF + sizeof(struct chub_ipc_buf));
+	volatile struct chub_ipc_evt *evt_c2a = (volatile struct chub_ipc_evt *)(g_sram + CHUB_IPC_OFF + 2u * sizeof(struct chub_ipc_buf));
+	volatile struct chub_ipc_evt *evt_a2c = (volatile struct chub_ipc_evt *)(g_sram + CHUB_IPC_OFF + 2u * sizeof(struct chub_ipc_buf) + sizeof(struct chub_ipc_evt));
 	shub_say("a50s_shub: pre-load os[0]=0x%08x c2a(eq=%u,dq=%u) a2c(eq=%u,dq=%u)\n",
 	    os0, c2a->eq, c2a->dq, a2c->eq, a2c->dq);
 
@@ -261,6 +524,14 @@ a50s_shub_thread(__unused void *arg, __unused wait_result_t wr)
 			for (size_t i = 0; i < CHUB_IPC_SIZE; i++) sram_b[CHUB_IPC_OFF + i] = 0;
 			c2a->empty = 1;
 			a2c->empty = 1;
+			evt_c2a->ctrl.empty = 1;
+			evt_a2c->ctrl.empty = 1;
+			for (uint32_t i = 0; i < IPC_EVT_NUM; i++) {
+				evt_c2a->data[i].evt = IPC_EVT_INVAL;
+				evt_c2a->data[i].irq = IPC_EVT_INVAL;
+				evt_a2c->data[i].evt = IPC_EVT_INVAL;
+				evt_a2c->data[i].irq = IPC_EVT_INVAL;
+			}
 			wr32(g_mbox, MBOX_INTCR0, 0xFFFF0000u);
 			/* struct chub_bootargs at +0x100: chubclk (+0x44), bootmode (+0x48), kernel_log (+0x4A) */
 			*(volatile uint32_t *)(g_sram + 0x100u + 68u) = 104005500u; /* live chub_bus Hz */
@@ -309,28 +580,58 @@ a50s_shub_thread(__unused void *arg, __unused wait_result_t wr)
 	}
 
 	if ((issr3 == IPC_ALIVE_OK || (sr0 & alive_bit)) && os0 != 0) {
-		/* Log any initial C2A packets from CHUB OS, then send SSP WHOAMI (0x55) */
-		IOSleep(50);
-		shub_say("a50s_shub: initial c2a(eq=%u,dq=%u) a2c(eq=%u,dq=%u)\n",
-		    c2a->eq, c2a->dq, a2c->eq, a2c->dq);
-		while (c2a->dq != c2a->eq && c2a->dq < IPC_CH_BUF_NUM) {
-			volatile struct chub_channel_buf *rx = &c2a->ch[c2a->dq];
-			shub_say("a50s_shub: init c2a[%u] size=%u hdr=%02x %02x %02x %02x %02x %02x\n",
-			    c2a->dq, rx->size, rx->buf[0], rx->buf[1], rx->buf[2], rx->buf[3], rx->buf[4], rx->buf[5]);
-			c2a->dq = (c2a->dq + 1u) % IPC_CH_BUF_NUM;
+		for (uint32_t t = 1; t <= HAKIOS_SENSOR_PROXIMITY; t++) {
+			s_req_ms[t] = boot_rate_ms(t);
+			s_cur_ms[t] = 0;
 		}
-		if (c2a->dq == c2a->eq) c2a->empty = 1;
-		uint8_t whoami[1] = { 0x55u };
-		bool sent = chub_send_a2c(a2c, whoami, sizeof(whoami));
-		IOSleep(50);
-		shub_say("a50s_shub: WHOAMI sent=%d c2a(eq=%u,dq=%u) INTSR0=0x%08x\n",
-		    sent ? 1 : 0, c2a->eq, c2a->dq, rd32(g_mbox, MBOX_INTSR0));
-		while (c2a->dq != c2a->eq && c2a->dq < IPC_CH_BUF_NUM) {
-			volatile struct chub_channel_buf *rx = &c2a->ch[c2a->dq];
-			shub_say("a50s_shub: c2a[%u] size=%u hdr=%02x %02x %02x %02x %02x %02x %02x %02x %02x %02x\n",
-			    c2a->dq, rx->size, rx->buf[0], rx->buf[1], rx->buf[2], rx->buf[3],
-			    rx->buf[4], rx->buf[5], rx->buf[6], rx->buf[7], rx->buf[8], rx->buf[9]);
-			c2a->dq = (c2a->dq + 1u) % IPC_CH_BUF_NUM;
+		s_rate_dirty = 1;
+		(void)ssp_send_cmd(a2c, evt_a2c, SSP_CMD_GETVALUE, 0u, SSP_SUB_WHOAMI, NULL, 0u);
+		(void)ssp_send_cmd(a2c, evt_a2c, SSP_CMD_GETVALUE, 0u, SSP_SUB_VERSION, NULL, 0u);
+		shub_say("a50s_shub: SSP IPC active, streaming sensors\n");
+
+		for (;;) {
+			if (s_rate_dirty) {
+				s_rate_dirty = 0;
+				for (uint32_t t = 1; t <= HAKIOS_SENSOR_PROXIMITY; t++) {
+					uint8_t st = ssp_type_of(t);
+					uint32_t want = s_req_ms[t], cur = s_cur_ms[t];
+					if (st == 0u || want == cur) continue;
+					uint8_t pl[8] = {
+						(uint8_t)(want & 0xFFu), (uint8_t)((want >> 8) & 0xFFu),
+						(uint8_t)((want >> 16) & 0xFFu), (uint8_t)((want >> 24) & 0xFFu),
+						0, 0, 0, 0
+					};
+					if (want == 0u) {
+						(void)ssp_send_cmd(a2c, evt_a2c, SSP_CMD_REMOVE, st, 0u, pl, 4u);
+					} else if (cur == 0u) {
+						(void)ssp_send_cmd(a2c, evt_a2c, SSP_CMD_ADD, st, 0u, pl, 8u);
+					} else {
+						(void)ssp_send_cmd(a2c, evt_a2c, SSP_CMD_CHANGERATE, st, 0u, pl, 8u);
+					}
+					s_cur_ms[t] = want;
+				}
+			}
+
+			while (evt_c2a->ctrl.dq != evt_c2a->ctrl.eq && evt_c2a->ctrl.dq < IPC_EVT_NUM) {
+				evt_c2a->data[evt_c2a->ctrl.dq].status = 0u;
+				evt_c2a->ctrl.dq = (evt_c2a->ctrl.dq + 1u) % IPC_EVT_NUM;
+				evt_c2a->ctrl.full = 0u;
+			}
+			if (evt_c2a->ctrl.dq == evt_c2a->ctrl.eq) evt_c2a->ctrl.empty = 1u;
+
+			while (c2a->dq != c2a->eq && c2a->dq < IPC_CH_BUF_NUM) {
+				volatile struct chub_channel_buf *rx = &c2a->ch[c2a->dq];
+				uint32_t sz = rx->size;
+				if (sz > PACKET_SIZE_MAX) sz = PACKET_SIZE_MAX;
+				uint8_t local[PACKET_SIZE_MAX];
+				for (uint32_t i = 0; i < sz; i++) local[i] = rx->buf[i];
+				c2a->dq = (c2a->dq + 1u) % IPC_CH_BUF_NUM;
+				c2a->full = 0u;
+				ssp_parse_packet(local, sz);
+			}
+			if (c2a->dq == c2a->eq) c2a->empty = 1u;
+			wr32(g_mbox, MBOX_INTCR0, 0xFFFF0000u);
+			IOSleep(10);
 		}
 	}
 }
