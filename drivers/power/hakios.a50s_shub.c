@@ -37,6 +37,8 @@
 #define CHUB_CMU_QCH_OFF    0x010u
 #define CHUB_BAAW_PA        0x11100000ULL
 #define CHUB_DUMPGPR_PA     0x111F0000ULL
+#define CHUB_CMGP_PIN_PA    0x11C20000ULL
+#define CHUB_GPM21_OFF      0x2A0u
 
 #define MBOX_MCUCTL         0x000u
 #define MBOX_INTGR0         0x008u
@@ -387,6 +389,9 @@ ssp_parse_packet(const uint8_t *pkt, uint32_t pkt_len)
 	while (idx < msg_len) {
 		uint8_t tag = df[idx++];
 		if (tag != SSP2AP_BYPASS_DATA) {
+			shub_say("a50s_shub: report tag=0x%02x len=%u d=%02x %02x %02x %02x\n",
+			    tag, msg_len, idx < msg_len ? df[idx] : 0, idx + 1 < msg_len ? df[idx + 1] : 0,
+			    idx + 2 < msg_len ? df[idx + 2] : 0, idx + 3 < msg_len ? df[idx + 3] : 0);
 			break;
 		}
 		if (idx + 3u > msg_len) break;
@@ -519,6 +524,15 @@ a50s_shub_thread(__unused void *arg, __unused wait_result_t wr)
 			}
 			if (dgpr) {
 				wr32(dgpr, 0x00u, 0x1u);
+			}
+			/* 2c. Enable sensor-ldo-en (gpm21-0 = 1 at 0x11C202A0) before CHUB probes sensors */
+			vm_offset_t cmgp_pin = ml_io_map(CHUB_CMGP_PIN_PA, 0x1000);
+			if (cmgp_pin) {
+				uint32_t con = rd32(cmgp_pin, CHUB_GPM21_OFF + 0x00u);
+				uint32_t dat = rd32(cmgp_pin, CHUB_GPM21_OFF + 0x04u);
+				wr32(cmgp_pin, CHUB_GPM21_OFF + 0x00u, (con & ~0xFu) | 0x1u);
+				wr32(cmgp_pin, CHUB_GPM21_OFF + 0x04u, dat | 0x1u);
+				IOSleep(20);
 			}
 
 			/* 3. Load bl (1008 B) + os (164864 B) + clear ipc_map */
