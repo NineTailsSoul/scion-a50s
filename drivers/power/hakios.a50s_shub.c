@@ -316,8 +316,8 @@ chub_send_a2c(volatile struct chub_ipc_buf *a2c, volatile struct chub_ipc_evt *e
 		evt_a2c->ctrl.empty = 0;
 		if (enext == evt_a2c->ctrl.dq) evt_a2c->ctrl.full = 1;
 		__asm__ volatile("dmb sy" ::: "memory");
-		for (int w = 0; w < 50 && (rd32(g_mbox, MBOX_INTSR1) & (1u << eirq)); w++) {
-			IODelay(100);
+		for (int w = 0; w < 10 && (rd32(g_mbox, MBOX_INTSR1) & (1u << eirq)); w++) {
+			IOSleep(1);
 		}
 		wr32(g_mbox, MBOX_INTGR1, 1u << eirq);
 	} else {
